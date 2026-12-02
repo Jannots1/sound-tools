@@ -8,6 +8,7 @@ Tools for recording, naming and tagging sounds with the **Universal Category Sys
 |---|---|---|
 | `reaper/` | `UCS_CSV_to_Regions_and_Render.lua` | Reads a UCS CSV and writes UCS tags into the REAPER region names (`Category=…;CatID=…;Explanations=…;`). Does not render. |
 | `reaper/` | `UCS_Setup_Render_Metadata_Wildcards.lua` | Sets the project render metadata (iXML USER, BWF, INFO) to `$region(Tag)[;]` wildcards, so a normal render writes each region's own UCS metadata. |
+| `reaper/` | `UCS_AutoTag_Claude.lua` | ReaImGui window: reads each region's track names (your sound description), asks Claude Code (`claude -p`, Claude subscription, no API key) for CatID, FX Name, Description and Keywords, lets you review/edit, then writes the region tags. Ships with `UCS_v8.2.1_CatIDs.tsv`. |
 | `ucs/` | `UCS_Tagging_Template.csv` | CSV template to fill in (`;` separator). |
 | `ucs/` | `UCS_v8.2.1_Full_List.csv` | Official UCS v8.2.1 list (CatID reference). |
 
@@ -43,6 +44,17 @@ The UCS data lives in the region names; REAPER's `$region(Tag)[;]` wildcards tur
 3. Run **UCS: CSV -> region name tags**. It writes the tags into the region names. Re-running it later updates the same regions (matched by `CatID_FXName`).
 4. Render with your presets, as usual (render dialog or render queue). Re-renders keep their metadata, since it is stored in the project.
 5. Import into Soundminer, check the field mapping, then **Embed**.
+
+### Fastest path: Auto-Tag with Claude
+
+Requirements: ReaImGui (ReaPack) and Claude Code installed and logged in with your Claude subscription (`npm install -g @anthropic-ai/claude-code`, then `claude` and `/login`).
+
+1. Describe each sound in its **track name** (e.g. `mallet gong on road sign friction`), edit, create one region per sound.
+2. Run **UCS: Auto-tag regions with Claude**, fill in the project defaults once (Location, Microphone, RecMedium, Designer, Library…), click **Analyze**.
+3. Review and edit the proposals, click **Apply**: the tags are written into the region names.
+4. Render with your `$region()` presets.
+
+Sausages (several short items separated by silence) are detected and described as "Series of N variations".
 
 ### Tags written into region names
 

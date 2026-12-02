@@ -1,13 +1,14 @@
 -- @description UCS: CSV -> region names + WAV render with embedded metadata (iXML USER / BWF / INFO)
--- @version 1.1
+-- @version 1.2
 -- @author Jannots1
--- @changelog English translation of comments and UI messages.
+-- @changelog Add render queue mode: one queued job per region, each with its own metadata.
 -- @about
 --   1. Reads a UCS CSV file (separator ; , or tab, auto-detected).
 --   2. Matches each row to a region:
 --        - by NAME if every row already matches an existing region name,
 --        - otherwise by ORDER (1st row = 1st region on the timeline) and renames the regions.
---   3. (Optional) Renders each region one by one, with its own embedded metadata.
+--   3. (Optional) Renders each region one by one, with its own embedded metadata,
+--      either immediately or as jobs added to the render queue (review, then Render all).
 --   Render settings (WAV format, output folder, tail...) are taken from your last render:
 --   set them once in File > Render. The script restores your settings when done.
 
@@ -195,8 +196,10 @@ end
 -- Render
 ------------------------------------------------------------
 local ACTION_RENDER_AUTOCLOSE = 42230 -- File: Render project, using the most recent render settings, auto-close render dialog
+local ACTION_ADD_TO_QUEUE     = 41823 -- File: Add project to render queue, using the most recent render settings
 
-local function render_all(entries, regs)
+-- mode: "render" = render immediately, "queue" = add one job per region to the render queue
+local function render_all(entries, regs, mode)
   local saved = {
     bounds   = reaper.GetSetProjectInfo(proj, "RENDER_BOUNDSFLAG", 0, false),
     startpos = reaper.GetSetProjectInfo(proj, "RENDER_STARTPOS", 0, false),
@@ -224,8 +227,14 @@ local function render_all(entries, regs)
     reaper.GetSetProjectInfo(proj, "RENDER_STARTPOS", r.pos, true)
     reaper.GetSetProjectInfo(proj, "RENDER_ENDPOS", r.rend, true)
     reaper.GetSetProjectInfo_String(proj, "RENDER_PATTERN", e.filename, true)
-    log(("Rendering %d/%d: %s"):format(i, #entries, e.filename))
-    reaper.Main_OnCommand(ACTION_RENDER_AUTOCLOSE, 0)
+    if mode == "queue" then
+      -- Each queued job is a snapshot of the project, including this region's bounds and metadata
+      log(("Queuing %d/%d: %s"):format(i, #entries, e.filename))
+      reaper.Main_OnCommand(ACTION_ADD_TO_QUEUE, 0)
+    else
+      log(("Rendering %d/%d: %s"):format(i, #entries, e.filename))
+      reaper.Main_OnCommand(ACTION_RENDER_AUTOCLOSE, 0)
+    end
   end
 
   -- Restore settings
@@ -283,12 +292,17 @@ local function main()
   local _, rdir = reaper.GetSetProjectInfo_String(proj, "RENDER_FILE", "", false)
   if rdir == "" then rdir = "(project folder)" end
   local q = reaper.MB(((renamed and "Regions renamed.\n\n" or "") ..
-    "Render %d file(s) with their metadata now?\n\nFolder: %s\n" ..
-    "Format: from your last render (make sure it is WAV).")
-    :format(#entries, rdir), SCRIPT_NAME, 4)
+    "%d file(s) with their metadata.\n\nFolder: %s\n" ..
+    "Format: from your last render (make sure it is WAV).\n\n" ..
+    "YES = render now\nNO = add to the render queue (File > Render queue > Render all)\nCANCEL = do nothing")
+    :format(#entries, rdir), SCRIPT_NAME, 3)
   if q == 6 then
-    render_all(entries, matched)
+    render_all(entries, matched, "render")
     reaper.MB("Render complete. See the console for details.", SCRIPT_NAME, 0)
+  elseif q == 7 then
+    render_all(entries, matched, "queue")
+    reaper.MB(("%d job(s) added to the render queue.\n\n" ..
+      "Open File > Render queue to review them, then click Render all."):format(#entries), SCRIPT_NAME, 0)
   end
 end
 

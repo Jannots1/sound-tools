@@ -25,7 +25,7 @@ Manual installation: **Actions > Show action list > New action > Load ReaScriptâ
 
 1. Record, import and edit in REAPER; create one region per sound.
 2. Fill in the UCS CSV (one row per region, in timeline order).
-3. Run the script: it renames the regions, then renders the WAV files with their metadata.
+3. Run the script: it renames the regions, then either renders the WAV files with their metadata right away, or adds one job per region to the render queue (**File > Render queue > Render all**). Always re-export through the script: a plain File > Render does not carry the per-region metadata.
 4. Import into Soundminer, check the field mapping, then **Embed**.
 
 ## Credits

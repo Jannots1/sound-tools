@@ -7,6 +7,10 @@
       </version>
       <version name="1.1" author="Jannots1">
         <changelog><![CDATA[English translation of comments and UI messages.]]></changelog>
+        <source main="main">https://github.com/Jannots1/sound-tools/raw/20828cb/reaper/UCS_CSV_to_Regions_and_Render.lua</source>
+      </version>
+      <version name="1.2" author="Jannots1">
+        <changelog><![CDATA[Add render queue mode: one queued job per region, each with its own metadata.]]></changelog>
         <source main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/UCS_CSV_to_Regions_and_Render.lua</source>
       </version>
     </reapack>

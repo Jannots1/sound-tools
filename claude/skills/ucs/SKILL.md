@@ -126,3 +126,6 @@ Zoom recorders put `zTAKE=...zSCENE=...` junk in Description/Keywords: always re
 - REAPER `-001/-002` suffixes come from rendering the same region twice / multichannel: rename to A/B.
 - A REAPER project Author with a space (`Sylvain Jannot`) ends up in old file names: normalize to SJANNOT.
 - 192 kHz files from the Zoom F3 carry `zTAKE` iXML junk.
+- When normalizing, never upper-case an unknown 4th part into a SourceID: recorder/mic info such as
+  `ZoomF3LomGeofon` means `FIELDRECORDING` (or `FOLEY` if a FOLEY part was present) and the gear goes
+  to the Microphone/RecMedium metadata.

@@ -9,6 +9,7 @@ Tools for recording, naming and tagging sounds with the **Universal Category Sys
 | `reaper/` | `UCS_CSV_to_Regions_and_Render.lua` | Reads a UCS CSV and writes UCS tags into the REAPER region names (`Category=…;CatID=…;Explanations=…;`). Does not render. |
 | `reaper/` | `UCS_Setup_Render_Metadata_Wildcards.lua` | Sets the project render metadata (iXML USER, BWF, INFO) to `$region(Tag)[;]` wildcards, so a normal render writes each region's own UCS metadata. |
 | `reaper/` | `UCS_AutoTag_Claude.lua` | ReaImGui window: reads each region's track names (your sound description), asks Claude Code (`claude -p`, Claude subscription, no API key) for CatID, FX Name, Description and Keywords, lets you review/edit, then writes the region tags. Ships with `UCS_v8.2.1_CatIDs.tsv`. |
+| `claude/agents/` | `ucs-librarian.md` | Claude Code agent: a UCS librarian with the house style (FX Name rules, descriptions, keywords, library examples). Used by the Auto-Tag script, and usable in any Claude Code session. |
 | `ucs/` | `UCS_Tagging_Template.csv` | CSV template to fill in (`;` separator). |
 | `ucs/` | `UCS_v8.2.1_Full_List.csv` | Official UCS v8.2.1 list (CatID reference). |
 
@@ -59,6 +60,10 @@ Sausages (several short items separated by silence) are detected and described a
 **Multi-mic recordings** (one polyphonic file per region): tick **Tracks are microphones**. Track names then fill the region's Microphone field (e.g. `Rode NTG3, Lom Geofon, Lom MikroUsi`; child tracks named L/R/M/S use their parent folder name), and the sound description comes from the region name.
 
 **Already named regions**: classic UCS names (`METLImpt_Metal Impact Hollow Deep_SJ_NONE`) or existing tags are sent to Claude as your intent: it keeps a valid CatID and improves the FX Name. Choose the description source (track names, region name, or both) in the options.
+
+### The ucs-librarian agent
+
+Copy `claude/agents/ucs-librarian.md` to `%USERPROFILE%\.claudegents\` (ReaPack cannot install it there). The Auto-Tag script then runs `claude -p --agent ucs-librarian`, so every proposal follows the same house style. Edit the file to change the style or add library examples; clear the "agent" setting in the script to run without it. In an interactive Claude Code session, ask for the `ucs-librarian` agent by name.
 
 ### Tags written into region names
 

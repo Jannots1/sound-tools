@@ -36,6 +36,11 @@
       </version>
       <version name="1.1" author="Jannots1">
         <changelog><![CDATA[Multi-mic option (track names fill a per-region Microphone field, L/R children use the parent folder name); description source option (tracks / region name / both); existing region names (classic UCS or tags) sent to Claude to keep and improve; Microphone column in the review table; unique FX Names.]]></changelog>
+        <source main="main">https://github.com/Jannots1/sound-tools/raw/d47932e/reaper/UCS_AutoTag_Claude.lua</source>
+        <source file="UCS_v8.2.1_CatIDs.tsv">https://github.com/Jannots1/sound-tools/raw/d47932e/reaper/UCS_v8.2.1_CatIDs.tsv</source>
+      </version>
+      <version name="1.2" author="Jannots1">
+        <changelog><![CDATA[Runs Claude with the ucs-librarian agent (UCS house style, library examples) when installed. New "agent" setting.]]></changelog>
         <source main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/UCS_AutoTag_Claude.lua</source>
         <source file="UCS_v8.2.1_CatIDs.tsv">https://github.com/Jannots1/sound-tools/raw/main/reaper/UCS_v8.2.1_CatIDs.tsv</source>
       </version>

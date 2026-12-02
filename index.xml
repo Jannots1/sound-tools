@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <index version="1" name="sound-tools">
   <category name="UCS">
-    <reapack name="UCS_CSV_to_Regions_and_Render.lua" type="script" desc="UCS: CSV -> region names + WAV render with embedded metadata">
+    <reapack name="UCS_CSV_to_Regions_and_Render.lua" type="script" desc="UCS: CSV -> region name tags for $region() render wildcards">
       <version name="1.0" author="Jannots1">
         <source main="main">https://github.com/Jannots1/sound-tools/raw/a5b66e1/reaper/UCS_CSV_to_Regions_and_Render.lua</source>
       </version>
@@ -11,12 +11,20 @@
       </version>
       <version name="1.2" author="Jannots1">
         <changelog><![CDATA[Add render queue mode: one queued job per region, each with its own metadata.]]></changelog>
+        <source main="main">https://github.com/Jannots1/sound-tools/raw/005c342/reaper/UCS_CSV_to_Regions_and_Render.lua</source>
+      </version>
+      <version name="2.0" author="Jannots1">
+        <changelog><![CDATA[Breaking change: no longer renders. Writes UCS tags into region names for $region(Tag)[;] render wildcards.]]></changelog>
         <source main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/UCS_CSV_to_Regions_and_Render.lua</source>
       </version>
     </reapack>
     <reapack name="UCS_Setup_Render_Metadata_Wildcards.lua" type="script" desc="UCS: set project render metadata to $region() wildcards">
       <version name="1.0" author="Jannots1">
         <changelog><![CDATA[Initial release.]]></changelog>
+        <source main="main">https://github.com/Jannots1/sound-tools/raw/005c342/reaper/UCS_Setup_Render_Metadata_Wildcards.lua</source>
+      </version>
+      <version name="1.1" author="Jannots1">
+        <changelog><![CDATA[FXName now reads the Explanations tag (Audiokinetic-style naming); add RECMEDIUM.]]></changelog>
         <source main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/UCS_Setup_Render_Metadata_Wildcards.lua</source>
       </version>
     </reapack>

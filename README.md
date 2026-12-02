@@ -6,7 +6,7 @@ Tools for recording, naming and tagging sounds with the **Universal Category Sys
 
 | Folder | File | Purpose |
 |---|---|---|
-| `reaper/` | `UCS_CSV_to_Regions_and_Render.lua` | Reads a UCS CSV, renames REAPER regions and renders each region to WAV with its own metadata (iXML USER, BWF, INFO). |
+| `reaper/` | `UCS_CSV_to_Regions_and_Render.lua` | Reads a UCS CSV and writes UCS tags into the REAPER region names (`Category=…;CatID=…;Explanations=…;`). Does not render. |
 | `reaper/` | `UCS_Setup_Render_Metadata_Wildcards.lua` | Sets the project render metadata (iXML USER, BWF, INFO) to `$region(Tag)[;]` wildcards, so a normal render writes each region's own UCS metadata. |
 | `ucs/` | `UCS_Tagging_Template.csv` | CSV template to fill in (`;` separator). |
 | `ucs/` | `UCS_v8.2.1_Full_List.csv` | Official UCS v8.2.1 list (CatID reference). |
@@ -24,10 +24,38 @@ Manual installation: **Actions > Show action list > New action > Load ReaScript�
 
 ## Workflow
 
+The UCS data lives in the region names; REAPER's `$region(Tag)[;]` wildcards turn it into file names, folders and embedded metadata at render time.
+
+### One-time setup (per project)
+
+1. Run **UCS: set project render metadata to $region() wildcards**. It fills the iXML USER, BWF and INFO render metadata with wildcards (the Metadata dialog only allows one iXML USER field by hand).
+2. Set the project **Author** (File > Project settings > Notes): it becomes the UCS CreatorID through `$author`.
+3. In your render presets (e.g. one per sound type: ambiences, mono hits…), use this file name pattern and enable **Embed metadata**:
+   ```
+   $region(Category)[;]/$region(SubCategory)[;]/$region(CatID)[;]$region(UserCategory)[;]_$region(VendorCategory)[;]$region(Explanations)[;]_$author_$region(SourceID)[;]$region(UserData)[;]
+   ```
+   Result: `METAL/FRICTION/METLFric_Road Sign Gong Mallet Friction_Author Name.wav`
+
+### Per session
+
 1. Record, import and edit in REAPER; create one region per sound.
-2. Fill in the UCS CSV (one row per region, in timeline order).
-3. Run the script: it renames the regions, then either renders the WAV files with their metadata right away, or adds one job per region to the render queue (**File > Render queue > Render all**). Always re-export through the script: a plain File > Render does not carry the per-region metadata.
-4. Import into Soundminer, check the field mapping, then **Embed**.
+2. Fill in the UCS CSV (one row per region, in timeline order). See `ucs/UCS_Tagging_Template.csv`.
+3. Run **UCS: CSV -> region name tags**. It writes the tags into the region names. Re-running it later updates the same regions (matched by `CatID_FXName`).
+4. Render with your presets, as usual (render dialog or render queue). Re-renders keep their metadata, since it is stored in the project.
+5. Import into Soundminer, check the field mapping, then **Embed**.
+
+### Tags written into region names
+
+| Tag | Used for | Soundminer field |
+|---|---|---|
+| `Category`, `SubCategory`, `CatID` | Folders, file name | Category, SubCategory, CatID, CategoryFull |
+| `Explanations` | FX Name in the file name (Audiokinetic-style) | FXName |
+| `UserCategory`, `VendorCategory`, `SourceID`, `UserData` | Optional file name parts; separators are stored in the values | — |
+| `Description`, `Keywords`, `Notes` | Metadata | Description, Keywords, Notes |
+| `Location`, `Microphone`, `Perspective`, `RecMedium` | Metadata | Location, Microphone, MicPerspective, RecMedium |
+| `Library`, `Designer` | Metadata | Library, Designer |
+
+Values cannot contain `;` or `=` (the script replaces them with `,` and `-`).
 
 ## Credits
 

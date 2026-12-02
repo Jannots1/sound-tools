@@ -1,19 +1,25 @@
--- @description UCS: CSV -> region names + WAV render with embedded metadata (iXML USER / BWF / INFO)
--- @version 1.2
+-- @description UCS: CSV -> region name tags (for $region(Tag)[;] render wildcards)
+-- @version 2.0
 -- @author Jannots1
--- @changelog Add render queue mode: one queued job per region, each with its own metadata.
+-- @changelog
+--   Breaking change: the script no longer renders. It writes UCS tags into region names
+--   (Category=...;SubCategory=...;CatID=...;Explanations=...;), so a normal REAPER render with
+--   $region(Tag)[;] wildcards builds the file name, the folders and the embedded metadata.
+--   Use together with "UCS: set project render metadata to $region() wildcards".
 -- @about
 --   1. Reads a UCS CSV file (separator ; , or tab, auto-detected).
 --   2. Matches each row to a region:
---        - by NAME if every row already matches an existing region name,
---        - otherwise by ORDER (1st row = 1st region on the timeline) and renames the regions.
---   3. (Optional) Renders each region one by one, with its own embedded metadata,
---      either immediately or as jobs added to the render queue (review, then Render all).
---   Render settings (WAV format, output folder, tail...) are taken from your last render:
---   set them once in File > Render. The script restores your settings when done.
+--        - by UCS name (CatID_FXName) if every row matches an already tagged region,
+--        - otherwise by ORDER (1st row = 1st region on the timeline).
+--   3. Writes the tags into the region names. Nothing is rendered.
+--
+--   Suggested render file name pattern (render preset):
+--     $region(Category)[;]/$region(SubCategory)[;]/$region(CatID)[;]$region(UserCategory)[;]_$region(VendorCategory)[;]$region(Explanations)[;]_$author_$region(SourceID)[;]$region(UserData)[;]
+--   Optional separators are stored inside the values ("-" before UserCategory, "-" after VendorCategory,
+--   "_" before SourceID), so empty fields never leave stray separators.
 
 local proj = 0
-local SCRIPT_NAME = "UCS CSV -> Regions"
+local SCRIPT_NAME = "UCS CSV -> Region tags"
 
 ------------------------------------------------------------
 -- Utilities
@@ -26,9 +32,18 @@ local function norm_header(h)
   return trim(h):lower():gsub("[%s_%-]", "")
 end
 
-local function sanitize_filename(s)
-  s = trim(s):gsub("%.[wW][aA][vV]$", "")
-  return (s:gsub('[\\/:%*%?"<>|]', ""))
+local function strip_wav(s)
+  return (trim(s):gsub("%.[wW][aA][vV]$", ""))
+end
+
+-- Tag values cannot contain ";" (tag separator) nor "=" ; file-name parts cannot contain \ / : * ? " < > |
+local function clean_value(v)
+  v = trim(v):gsub(";", ","):gsub("=", "-")
+  return v
+end
+
+local function clean_name_part(v)
+  return (clean_value(v):gsub('[\\/:%*%?"<>|]', ""))
 end
 
 ------------------------------------------------------------
@@ -77,13 +92,16 @@ end
 
 -- Recognized columns (normalized header -> internal key)
 local HEADER_ALIASES = {
-  filename = "filename", file = "filename", nom = "filename",
+  filename = "filename", file = "filename",
   category = "category", subcategory = "subcategory", catid = "catid",
-  fxname = "fxname", description = "description", keywords = "keywords",
-  notes = "notes", location = "location", microphone = "microphone", mic = "microphone",
+  fxname = "fxname", explanations = "fxname",
+  usercategory = "usercategory", vendorcategory = "vendorcategory",
+  sourceid = "sourceid", userdata = "userdata",
+  description = "description", keywords = "keywords", notes = "notes",
+  location = "location", microphone = "microphone", mic = "microphone",
   perspective = "perspective", micperspective = "perspective",
+  recmedium = "recmedium", recorder = "recmedium",
   library = "library", designer = "designer", creator = "designer",
-  date = "date",
 }
 
 local function load_entries(path)
@@ -107,14 +125,76 @@ local function load_entries(path)
       if v ~= "" then e[key] = v; empty = false end
     end
     if not empty then
-      if not e.filename and e.catid and e.fxname then e.filename = e.catid .. "_" .. e.fxname end
-      if not e.filename then return nil, ("Row %d: no Filename, and no CatID + FXName."):format(ri) end
-      e.filename = sanitize_filename(e.filename)
-      if not e.catid then e.catid = e.filename:match("^([^_%-]+)") end
+      -- Fill CatID / FXName from "CatID_FXName" file name if missing
+      if e.filename then
+        local fn = strip_wav(e.filename)
+        local cid, fx = fn:match("^([^_%-]+)[^_]*_([^_]+)")
+        e.catid = e.catid or cid
+        e.fxname = e.fxname or fx
+      end
+      if not e.catid or not e.fxname then
+        return nil, ("Row %d: CatID and FXName are required (or a CatID_FXName file name)."):format(ri)
+      end
       entries[#entries + 1] = e
     end
   end
   return entries
+end
+
+------------------------------------------------------------
+-- Region tags
+------------------------------------------------------------
+local TAG_ORDER = {
+  "Category", "SubCategory", "CatID", "UserCategory", "VendorCategory", "Explanations",
+  "SourceID", "UserData", "Description", "Keywords", "Notes", "Location", "Microphone",
+  "Perspective", "RecMedium", "Library", "Designer",
+}
+
+local function build_tags(e)
+  local t = {
+    Category       = e.category,
+    SubCategory    = e.subcategory,
+    CatID          = e.catid,
+    UserCategory   = e.usercategory and ("-" .. e.usercategory) or nil,
+    VendorCategory = e.vendorcategory and (e.vendorcategory .. "-") or nil,
+    Explanations   = e.fxname,
+    SourceID       = e.sourceid and ("_" .. e.sourceid) or nil,
+    UserData       = e.userdata,
+    Description    = e.description,
+    Keywords       = e.keywords,
+    Notes          = e.notes,
+    Location       = e.location,
+    Microphone     = e.microphone,
+    Perspective    = e.perspective,
+    RecMedium      = e.recmedium,
+    Library        = e.library,
+    Designer       = e.designer,
+  }
+  local name_parts = { Category = 1, SubCategory = 1, CatID = 1, UserCategory = 1,
+                       VendorCategory = 1, Explanations = 1, SourceID = 1, UserData = 1 }
+  local out = {}
+  for _, k in ipairs(TAG_ORDER) do
+    local v = t[k]
+    if v and v ~= "" then
+      v = name_parts[k] and clean_name_part(v) or clean_value(v)
+      out[#out + 1] = k .. "=" .. v .. ";"
+    end
+  end
+  return table.concat(out)
+end
+
+local function parse_tags(name)
+  local t = {}
+  for k, v in (name or ""):gmatch("([%w_]+)=([^;]*);") do t[k] = v end
+  return t
+end
+
+-- UCS key used to match a CSV row with an already tagged region
+local function entry_key(e) return clean_name_part(e.catid) .. "_" .. clean_name_part(e.fxname) end
+local function region_key(name)
+  local t = parse_tags(name)
+  if t.CatID and t.Explanations then return t.CatID .. "_" .. t.Explanations end
+  return nil
 end
 
 ------------------------------------------------------------
@@ -124,128 +204,26 @@ local function get_regions()
   local regs = {}
   local _, nm, nr = reaper.CountProjectMarkers(proj)
   for i = 0, nm + nr - 1 do
-    local _, isrgn, pos, rend, name, idx, color = reaper.EnumProjectMarkers3(proj, i)
-    if isrgn then regs[#regs + 1] = { pos = pos, rend = rend, name = name, idx = idx, color = color } end
+    local _, isrgn, pos, rend, name, idx = reaper.EnumProjectMarkers3(proj, i)
+    if isrgn then regs[#regs + 1] = { pos = pos, rend = rend, name = name, idx = idx } end
   end
   table.sort(regs, function(a, b) return a.pos < b.pos end)
   return regs
 end
 
-local function match_by_name(entries, regs)
-  local byname = {}
-  for _, r in ipairs(regs) do byname[r.name] = r end
-  local pairs_ = {}
-  for i, e in ipairs(entries) do
-    local r = byname[e.filename]
-    if not r then return nil end
-    pairs_[i] = r
+local function match_by_key(entries, regs)
+  local bykey = {}
+  for _, r in ipairs(regs) do
+    local k = region_key(r.name)
+    if k then bykey[k] = r end
   end
-  return pairs_
-end
-
-------------------------------------------------------------
--- Metadata
-------------------------------------------------------------
-local function build_metadata(e)
   local m = {}
-  local function add(k, v) if v and v ~= "" then m[#m + 1] = { k, v } end end
-  -- iXML USER (fields read by Soundminer)
-  add("IXML:USER:CATEGORY", e.category)
-  add("IXML:USER:SUBCATEGORY", e.subcategory)
-  add("IXML:USER:CATID", e.catid)
-  if e.category and e.subcategory then add("IXML:USER:CATEGORYFULL", e.category .. "-" .. e.subcategory) end
-  add("IXML:USER:FXNAME", e.fxname)
-  add("IXML:USER:DESCRIPTION", e.description)
-  add("IXML:USER:KEYWORDS", e.keywords)
-  add("IXML:USER:NOTES", e.notes)
-  add("IXML:USER:LOCATION", e.location)
-  add("IXML:USER:MICROPHONE", e.microphone)
-  add("IXML:USER:MICPERSPECTIVE", e.perspective)
-  add("IXML:USER:LIBRARY", e.library)
-  add("IXML:USER:DESIGNER", e.designer)
-  -- BWF (bext): Description limited to 256 characters
-  if e.description then add("BWF:Description", e.description:sub(1, 256)) end
-  add("BWF:Originator", e.designer)
-  if e.date and e.date:match("^%d%d%d%d%-%d%d%-%d%d$") then add("BWF:OriginationDate", e.date) end
-  -- RIFF INFO
-  add("INFO:INAM", e.fxname or e.filename)
-  add("INFO:ICMT", e.description)
-  add("INFO:IKEY", e.keywords)
-  add("INFO:IART", e.designer)
-  return m
-end
-
-local ALL_KEYS = {
-  "IXML:USER:CATEGORY", "IXML:USER:SUBCATEGORY", "IXML:USER:CATID", "IXML:USER:CATEGORYFULL",
-  "IXML:USER:FXNAME", "IXML:USER:DESCRIPTION", "IXML:USER:KEYWORDS", "IXML:USER:NOTES",
-  "IXML:USER:LOCATION", "IXML:USER:MICROPHONE", "IXML:USER:MICPERSPECTIVE", "IXML:USER:LIBRARY",
-  "IXML:USER:DESIGNER", "BWF:Description", "BWF:Originator", "BWF:OriginationDate",
-  "INFO:INAM", "INFO:ICMT", "INFO:IKEY", "INFO:IART",
-}
-
-local function get_meta(k)
-  local _, v = reaper.GetSetProjectInfo_String(proj, "RENDER_METADATA", k, false)
-  return v or ""
-end
-
-local function set_meta(k, v)
-  return reaper.GetSetProjectInfo_String(proj, "RENDER_METADATA", k .. "|" .. (v or ""), true)
-end
-
-------------------------------------------------------------
--- Render
-------------------------------------------------------------
-local ACTION_RENDER_AUTOCLOSE = 42230 -- File: Render project, using the most recent render settings, auto-close render dialog
-local ACTION_ADD_TO_QUEUE     = 41823 -- File: Add project to render queue, using the most recent render settings
-
--- mode: "render" = render immediately, "queue" = add one job per region to the render queue
-local function render_all(entries, regs, mode)
-  local saved = {
-    bounds   = reaper.GetSetProjectInfo(proj, "RENDER_BOUNDSFLAG", 0, false),
-    startpos = reaper.GetSetProjectInfo(proj, "RENDER_STARTPOS", 0, false),
-    endpos   = reaper.GetSetProjectInfo(proj, "RENDER_ENDPOS", 0, false),
-    settings = reaper.GetSetProjectInfo(proj, "RENDER_SETTINGS", 0, false),
-    meta     = {},
-  }
-  local _, savedPattern = reaper.GetSetProjectInfo_String(proj, "RENDER_PATTERN", "", false)
-  for _, k in ipairs(ALL_KEYS) do saved.meta[k] = get_meta(k) end
-
-  -- Master mix only (no stems / matrix / items), embed metadata (&512)
-  local s = math.floor(saved.settings)
-  s = s & ~(1 | 2 | 8 | 32 | 64 | 128 | 4096)
-  s = s | 512
-  reaper.GetSetProjectInfo(proj, "RENDER_SETTINGS", s, true)
-  reaper.GetSetProjectInfo(proj, "RENDER_BOUNDSFLAG", 0, true) -- custom time bounds
-
-  local failed = {}
   for i, e in ipairs(entries) do
-    local r = regs[i]
-    for _, k in ipairs(ALL_KEYS) do set_meta(k, "") end
-    for _, kv in ipairs(build_metadata(e)) do
-      if not set_meta(kv[1], kv[2]) then failed[kv[1]] = true end
-    end
-    reaper.GetSetProjectInfo(proj, "RENDER_STARTPOS", r.pos, true)
-    reaper.GetSetProjectInfo(proj, "RENDER_ENDPOS", r.rend, true)
-    reaper.GetSetProjectInfo_String(proj, "RENDER_PATTERN", e.filename, true)
-    if mode == "queue" then
-      -- Each queued job is a snapshot of the project, including this region's bounds and metadata
-      log(("Queuing %d/%d: %s"):format(i, #entries, e.filename))
-      reaper.Main_OnCommand(ACTION_ADD_TO_QUEUE, 0)
-    else
-      log(("Rendering %d/%d: %s"):format(i, #entries, e.filename))
-      reaper.Main_OnCommand(ACTION_RENDER_AUTOCLOSE, 0)
-    end
+    local r = bykey[entry_key(e)]
+    if not r then return nil end
+    m[i] = r
   end
-
-  -- Restore settings
-  reaper.GetSetProjectInfo(proj, "RENDER_SETTINGS", saved.settings, true)
-  reaper.GetSetProjectInfo(proj, "RENDER_BOUNDSFLAG", saved.bounds, true)
-  reaper.GetSetProjectInfo(proj, "RENDER_STARTPOS", saved.startpos, true)
-  reaper.GetSetProjectInfo(proj, "RENDER_ENDPOS", saved.endpos, true)
-  reaper.GetSetProjectInfo_String(proj, "RENDER_PATTERN", savedPattern or "", true)
-  for k, v in pairs(saved.meta) do set_meta(k, v) end
-
-  for k in pairs(failed) do log("WARNING: metadata field rejected by REAPER: " .. k) end
+  return m
 end
 
 ------------------------------------------------------------
@@ -262,10 +240,10 @@ local function main()
   local regs = get_regions()
   if #regs == 0 then reaper.MB("No regions in the project.", SCRIPT_NAME, 0); return end
 
-  local matched = match_by_name(entries, regs)
-  local renamed = false
-
-  if not matched then
+  local matched = match_by_key(entries, regs)
+  if matched then
+    log(("All CSV rows match already tagged regions (%d): updating tags."):format(#entries))
+  else
     if #entries ~= #regs then
       local r = reaper.MB(("The CSV has %d row(s) and the project has %d region(s).\n" ..
         "Regions will be matched in timeline order (extra items are ignored).\n\nContinue?")
@@ -275,35 +253,20 @@ local function main()
     local n = math.min(#entries, #regs)
     while #entries > n do table.remove(entries) end
     matched = {}
-    reaper.Undo_BeginBlock2(proj)
-    for i = 1, n do
-      local r = regs[i]
-      log(("Region %d: \"%s\"  ->  \"%s\""):format(r.idx, r.name, entries[i].filename))
-      reaper.SetProjectMarker4(proj, r.idx, true, r.pos, r.rend, entries[i].filename, 0, 0) -- color 0 = unchanged
-      r.name = entries[i].filename
-      matched[i] = r
-    end
-    reaper.Undo_EndBlock2(proj, "UCS: rename regions from CSV", -1)
-    renamed = true
-  else
-    log(("All CSV rows match existing regions (%d)."):format(#entries))
+    for i = 1, n do matched[i] = regs[i] end
   end
 
-  local _, rdir = reaper.GetSetProjectInfo_String(proj, "RENDER_FILE", "", false)
-  if rdir == "" then rdir = "(project folder)" end
-  local q = reaper.MB(((renamed and "Regions renamed.\n\n" or "") ..
-    "%d file(s) with their metadata.\n\nFolder: %s\n" ..
-    "Format: from your last render (make sure it is WAV).\n\n" ..
-    "YES = render now\nNO = add to the render queue (File > Render queue > Render all)\nCANCEL = do nothing")
-    :format(#entries, rdir), SCRIPT_NAME, 3)
-  if q == 6 then
-    render_all(entries, matched, "render")
-    reaper.MB("Render complete. See the console for details.", SCRIPT_NAME, 0)
-  elseif q == 7 then
-    render_all(entries, matched, "queue")
-    reaper.MB(("%d job(s) added to the render queue.\n\n" ..
-      "Open File > Render queue to review them, then click Render all."):format(#entries), SCRIPT_NAME, 0)
+  reaper.Undo_BeginBlock2(proj)
+  for i, e in ipairs(entries) do
+    local r = matched[i]
+    local tags = build_tags(e)
+    log(("Region %d: %s\n    -> %s"):format(r.idx, r.name, tags))
+    reaper.SetProjectMarker4(proj, r.idx, true, r.pos, r.rend, tags, 0, 0) -- color 0 = unchanged
   end
+  reaper.Undo_EndBlock2(proj, "UCS: write region tags from CSV", -1)
+
+  reaper.MB(("%d region(s) tagged.\n\nRender them with a preset that uses $region(Tag)[;] wildcards\n" ..
+    "(file name and metadata). Details in the console."):format(#entries), SCRIPT_NAME, 0)
 end
 
 main()

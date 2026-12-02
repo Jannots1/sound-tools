@@ -1,7 +1,7 @@
 -- @description UCS: set project render metadata to $region() wildcards (iXML USER / BWF / INFO)
--- @version 1.0
+-- @version 1.1
 -- @author Jannots1
--- @changelog Initial release.
+-- @changelog FXName now reads the Explanations tag (Audiokinetic-style naming); add RECMEDIUM.
 -- @about
 --   Fills the project render metadata (File > Render > Metadata) with $region(Tag)[;] wildcards,
 --   so every region renders with its own UCS metadata through a normal REAPER render.
@@ -10,7 +10,7 @@
 --   this script creates all of them at once through the API.
 --
 --   Region names are expected to contain tags separated by ";", for example:
---     Category=METAL;SubCategory=FRICTION;CatID=METLFric;FXName=Road Sign Gong Mallet Friction;Description=...;Keywords=...;
+--     Category=METAL;SubCategory=FRICTION;CatID=METLFric;Explanations=Road Sign Gong Mallet Friction;Description=...;Keywords=...;
 --
 --   Run it once per project, then save the result as a preset in the Metadata dialog if you like.
 
@@ -26,19 +26,20 @@ local FIELDS = {
   { "IXML:USER:SUBCATEGORY",    W("SubCategory") },
   { "IXML:USER:CATID",          W("CatID") },
   { "IXML:USER:CATEGORYFULL",   W("Category") .. "-" .. W("SubCategory") },
-  { "IXML:USER:FXNAME",         W("FXName") },
+  { "IXML:USER:FXNAME",         W("Explanations") },
   { "IXML:USER:DESCRIPTION",    W("Description") },
   { "IXML:USER:KEYWORDS",       W("Keywords") },
   { "IXML:USER:NOTES",          W("Notes") },
   { "IXML:USER:LOCATION",       W("Location") },
   { "IXML:USER:MICROPHONE",     W("Microphone") },
   { "IXML:USER:MICPERSPECTIVE", W("Perspective") },
+  { "IXML:USER:RECMEDIUM",      W("RecMedium") },
   { "IXML:USER:LIBRARY",        W("Library") },
   { "IXML:USER:DESIGNER",       W("Designer") },
   -- BWF (bext)
   { "BWF:Description",          W("Description") },
   -- RIFF INFO
-  { "INFO:INAM",                W("FXName") },
+  { "INFO:INAM",                W("Explanations") },
   { "INFO:ICMT",                W("Description") },
   { "INFO:IKEY",                W("Keywords") },
 }

@@ -56,6 +56,10 @@ Requirements: ReaImGui (ReaPack) and Claude Code installed and logged in with yo
 
 Sausages (several short items separated by silence) are detected and described as "Series of N variations".
 
+**Multi-mic recordings** (one polyphonic file per region): tick **Tracks are microphones**. Track names then fill the region's Microphone field (e.g. `Rode NTG3, Lom Geofon, Lom MikroUsi`; child tracks named L/R/M/S use their parent folder name), and the sound description comes from the region name.
+
+**Already named regions**: classic UCS names (`METLImpt_Metal Impact Hollow Deep_SJ_NONE`) or existing tags are sent to Claude as your intent: it keeps a valid CatID and improves the FX Name. Choose the description source (track names, region name, or both) in the options.
+
 ### Tags written into region names
 
 | Tag | Used for | Soundminer field |

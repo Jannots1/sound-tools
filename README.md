@@ -7,6 +7,7 @@ Tools for recording, naming and tagging sounds with the **Universal Category Sys
 | Folder | File | Purpose |
 |---|---|---|
 | `reaper/` | `UCS_CSV_to_Regions_and_Render.lua` | Reads a UCS CSV, renames REAPER regions and renders each region to WAV with its own metadata (iXML USER, BWF, INFO). |
+| `reaper/` | `UCS_Setup_Render_Metadata_Wildcards.lua` | Sets the project render metadata (iXML USER, BWF, INFO) to `$region(Tag)[;]` wildcards, so a normal render writes each region's own UCS metadata. |
 | `ucs/` | `UCS_Tagging_Template.csv` | CSV template to fill in (`;` separator). |
 | `ucs/` | `UCS_v8.2.1_Full_List.csv` | Official UCS v8.2.1 list (CatID reference). |
 

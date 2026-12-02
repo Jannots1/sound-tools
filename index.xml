@@ -14,5 +14,11 @@
         <source main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/UCS_CSV_to_Regions_and_Render.lua</source>
       </version>
     </reapack>
+    <reapack name="UCS_Setup_Render_Metadata_Wildcards.lua" type="script" desc="UCS: set project render metadata to $region() wildcards">
+      <version name="1.0" author="Jannots1">
+        <changelog><![CDATA[Initial release.]]></changelog>
+        <source main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/UCS_Setup_Render_Metadata_Wildcards.lua</source>
+      </version>
+    </reapack>
   </category>
 </index>

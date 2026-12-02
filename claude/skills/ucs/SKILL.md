@@ -114,6 +114,8 @@ Zoom recorders put `zTAKE=...zSCENE=...` junk in Description/Keywords: always re
   polyphonic files (Microphone = track names; L/R/M/S children use the parent folder name),
   existing UCS region names sent as intent, sausage detection (gaps > 0.05 s) -> variations.
 - `UCS_CSV_to_Regions_and_Render.lua`: CSV -> region tags (older path).
+- Render metadata wildcards are stored PER PROJECT: a new project has none until the setup script
+  runs (Auto-Tag 1.3+ sets them on Apply). "Metadata disappeared" usually means this.
 - Take markers only embed when rendering selected items, not regions.
 - Public repo rules: English everywhere; bump `@version` + `@changelog`; in `index.xml` pin older
   versions to their commit hash and point the new one at `main`; commit trailer

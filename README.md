@@ -1,33 +1,33 @@
 # sound-tools
 
-Outils pour enregistrer, nommer et taguer des sons selon l'**Universal Category System (UCS)**, avec REAPER et Soundminer.
+Tools for recording, naming and tagging sounds with the **Universal Category System (UCS)**, using REAPER and Soundminer.
 
-## Contenu
+## Contents
 
-| Dossier | Fichier | Rôle |
+| Folder | File | Purpose |
 |---|---|---|
-| `reaper/` | `UCS_CSV_to_Regions_and_Render.lua` | Lit un CSV UCS, renomme les régions REAPER et rend chaque région en WAV avec ses métadonnées (iXML USER, BWF, INFO). |
-| `ucs/` | `UCS_Tagging_Template.csv` | Modèle de CSV à remplir (séparateur `;`). |
-| `ucs/` | `UCS_v8.2.1_Full_List.csv` | Liste officielle UCS v8.2.1 (référence des CatID). |
+| `reaper/` | `UCS_CSV_to_Regions_and_Render.lua` | Reads a UCS CSV, renames REAPER regions and renders each region to WAV with its own metadata (iXML USER, BWF, INFO). |
+| `ucs/` | `UCS_Tagging_Template.csv` | CSV template to fill in (`;` separator). |
+| `ucs/` | `UCS_v8.2.1_Full_List.csv` | Official UCS v8.2.1 list (CatID reference). |
 
-## Installation dans REAPER (ReaPack)
+## Installation in REAPER (ReaPack)
 
-1. Dans REAPER : **Extensions > ReaPack > Import repositories…**
-2. Colle cette URL :
+1. In REAPER: **Extensions > ReaPack > Import repositories…**
+2. Paste this URL:
    ```
    https://github.com/Jannots1/sound-tools/raw/main/index.xml
    ```
-3. **Extensions > ReaPack > Browse packages**, cherche « UCS », installe.
+3. **Extensions > ReaPack > Browse packages**, search for "UCS", install.
 
-Installation manuelle : **Actions > Show action list > New action > Load ReaScript…** et choisis le fichier `.lua`.
+Manual installation: **Actions > Show action list > New action > Load ReaScript…** and pick the `.lua` file.
 
 ## Workflow
 
-1. Enregistrer, importer et éditer dans REAPER, créer une région par son.
-2. Remplir le CSV UCS (une ligne par région, dans l'ordre de la timeline).
-3. Lancer le script : il renomme les régions puis rend les WAV avec leurs métadonnées.
-4. Importer dans Soundminer, vérifier le mapping des champs, puis **Embed**.
+1. Record, import and edit in REAPER; create one region per sound.
+2. Fill in the UCS CSV (one row per region, in timeline order).
+3. Run the script: it renames the regions, then renders the WAV files with their metadata.
+4. Import into Soundminer, check the field mapping, then **Embed**.
 
-## Crédits
+## Credits
 
-La liste UCS est la propriété du projet [Universal Category System](https://universalcategorysystem.com) (Tim Nielsen, Justin Drury, Kai Paquin et contributeurs), distribuée librement. Elle est incluse ici comme référence.
+The UCS list belongs to the [Universal Category System](https://universalcategorysystem.com) project (Tim Nielsen, Justin Drury, Kai Paquin and contributors) and is freely distributed. It is included here for reference.

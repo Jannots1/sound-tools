@@ -1,19 +1,21 @@
--- @description UCS : CSV -> noms de régions + rendu WAV avec métadonnées (iXML USER / BWF / INFO)
--- @version 1.0
+-- @description UCS: CSV -> region names + WAV render with embedded metadata (iXML USER / BWF / INFO)
+-- @version 1.1
+-- @author Jannots1
+-- @changelog English translation of comments and UI messages.
 -- @about
---   1. Lit un CSV UCS (séparateur ; , ou tabulation détecté automatiquement).
---   2. Associe chaque ligne à une région :
---        - par NOM si toutes les lignes correspondent déjà à des régions existantes,
---        - sinon par ORDRE (1re ligne = 1re région sur la timeline) et renomme les régions.
---   3. (Optionnel) Rend chaque région une par une, avec ses propres métadonnées embarquées.
---   Les réglages de rendu (format WAV, dossier, tail...) sont ceux de ton dernier rendu :
---   règle-les une fois dans File > Render. Le script restaure tes réglages à la fin.
+--   1. Reads a UCS CSV file (separator ; , or tab, auto-detected).
+--   2. Matches each row to a region:
+--        - by NAME if every row already matches an existing region name,
+--        - otherwise by ORDER (1st row = 1st region on the timeline) and renames the regions.
+--   3. (Optional) Renders each region one by one, with its own embedded metadata.
+--   Render settings (WAV format, output folder, tail...) are taken from your last render:
+--   set them once in File > Render. The script restores your settings when done.
 
 local proj = 0
-local SCRIPT_NAME = "UCS CSV -> Régions"
+local SCRIPT_NAME = "UCS CSV -> Regions"
 
 ------------------------------------------------------------
--- Utilitaires
+-- Utilities
 ------------------------------------------------------------
 local function log(s) reaper.ShowConsoleMsg(tostring(s) .. "\n") end
 
@@ -29,7 +31,7 @@ local function sanitize_filename(s)
 end
 
 ------------------------------------------------------------
--- Lecture CSV (gère guillemets, ; , tabulation, BOM UTF-8)
+-- CSV reader (handles quotes, ; , tab, UTF-8 BOM)
 ------------------------------------------------------------
 local function detect_sep(line)
   local _, c = line:gsub(",", "")
@@ -72,7 +74,7 @@ local function parse_csv(text)
   return rows
 end
 
--- Colonnes reconnues (en-tête normalisé -> clé interne)
+-- Recognized columns (normalized header -> internal key)
 local HEADER_ALIASES = {
   filename = "filename", file = "filename", nom = "filename",
   category = "category", subcategory = "subcategory", catid = "catid",
@@ -85,10 +87,10 @@ local HEADER_ALIASES = {
 
 local function load_entries(path)
   local f = io.open(path, "rb")
-  if not f then return nil, "Impossible d'ouvrir le fichier." end
+  if not f then return nil, "Cannot open the file." end
   local text = f:read("*a"); f:close()
   local rows = parse_csv(text)
-  if #rows < 2 then return nil, "CSV vide ou sans ligne de données." end
+  if #rows < 2 then return nil, "CSV is empty or has no data rows." end
 
   local cols = {}
   for ci, h in ipairs(rows[1]) do
@@ -105,7 +107,7 @@ local function load_entries(path)
     end
     if not empty then
       if not e.filename and e.catid and e.fxname then e.filename = e.catid .. "_" .. e.fxname end
-      if not e.filename then return nil, ("Ligne %d : ni Filename, ni CatID + FXName."):format(ri) end
+      if not e.filename then return nil, ("Row %d: no Filename, and no CatID + FXName."):format(ri) end
       e.filename = sanitize_filename(e.filename)
       if not e.catid then e.catid = e.filename:match("^([^_%-]+)") end
       entries[#entries + 1] = e
@@ -115,7 +117,7 @@ local function load_entries(path)
 end
 
 ------------------------------------------------------------
--- Régions
+-- Regions
 ------------------------------------------------------------
 local function get_regions()
   local regs = {}
@@ -141,12 +143,12 @@ local function match_by_name(entries, regs)
 end
 
 ------------------------------------------------------------
--- Métadonnées
+-- Metadata
 ------------------------------------------------------------
 local function build_metadata(e)
   local m = {}
   local function add(k, v) if v and v ~= "" then m[#m + 1] = { k, v } end end
-  -- iXML USER (champs lus par Soundminer)
+  -- iXML USER (fields read by Soundminer)
   add("IXML:USER:CATEGORY", e.category)
   add("IXML:USER:SUBCATEGORY", e.subcategory)
   add("IXML:USER:CATID", e.catid)
@@ -160,7 +162,7 @@ local function build_metadata(e)
   add("IXML:USER:MICPERSPECTIVE", e.perspective)
   add("IXML:USER:LIBRARY", e.library)
   add("IXML:USER:DESIGNER", e.designer)
-  -- BWF (bext) : Description limitée à 256 caractères
+  -- BWF (bext): Description limited to 256 characters
   if e.description then add("BWF:Description", e.description:sub(1, 256)) end
   add("BWF:Originator", e.designer)
   if e.date and e.date:match("^%d%d%d%d%-%d%d%-%d%d$") then add("BWF:OriginationDate", e.date) end
@@ -190,7 +192,7 @@ local function set_meta(k, v)
 end
 
 ------------------------------------------------------------
--- Rendu
+-- Render
 ------------------------------------------------------------
 local ACTION_RENDER_AUTOCLOSE = 42230 -- File: Render project, using the most recent render settings, auto-close render dialog
 
@@ -205,12 +207,12 @@ local function render_all(entries, regs)
   local _, savedPattern = reaper.GetSetProjectInfo_String(proj, "RENDER_PATTERN", "", false)
   for _, k in ipairs(ALL_KEYS) do saved.meta[k] = get_meta(k) end
 
-  -- Mix master uniquement (pas de stems / matrice / items), métadonnées embarquées (&512)
+  -- Master mix only (no stems / matrix / items), embed metadata (&512)
   local s = math.floor(saved.settings)
   s = s & ~(1 | 2 | 8 | 32 | 64 | 128 | 4096)
   s = s | 512
   reaper.GetSetProjectInfo(proj, "RENDER_SETTINGS", s, true)
-  reaper.GetSetProjectInfo(proj, "RENDER_BOUNDSFLAG", 0, true) -- bornes personnalisées
+  reaper.GetSetProjectInfo(proj, "RENDER_BOUNDSFLAG", 0, true) -- custom time bounds
 
   local failed = {}
   for i, e in ipairs(entries) do
@@ -222,11 +224,11 @@ local function render_all(entries, regs)
     reaper.GetSetProjectInfo(proj, "RENDER_STARTPOS", r.pos, true)
     reaper.GetSetProjectInfo(proj, "RENDER_ENDPOS", r.rend, true)
     reaper.GetSetProjectInfo_String(proj, "RENDER_PATTERN", e.filename, true)
-    log(("Rendu %d/%d : %s"):format(i, #entries, e.filename))
+    log(("Rendering %d/%d: %s"):format(i, #entries, e.filename))
     reaper.Main_OnCommand(ACTION_RENDER_AUTOCLOSE, 0)
   end
 
-  -- Restauration des réglages
+  -- Restore settings
   reaper.GetSetProjectInfo(proj, "RENDER_SETTINGS", saved.settings, true)
   reaper.GetSetProjectInfo(proj, "RENDER_BOUNDSFLAG", saved.bounds, true)
   reaper.GetSetProjectInfo(proj, "RENDER_STARTPOS", saved.startpos, true)
@@ -234,7 +236,7 @@ local function render_all(entries, regs)
   reaper.GetSetProjectInfo_String(proj, "RENDER_PATTERN", savedPattern or "", true)
   for k, v in pairs(saved.meta) do set_meta(k, v) end
 
-  for k in pairs(failed) do log("ATTENTION : champ de métadonnée refusé par REAPER : " .. k) end
+  for k in pairs(failed) do log("WARNING: metadata field rejected by REAPER: " .. k) end
 end
 
 ------------------------------------------------------------
@@ -242,22 +244,22 @@ end
 ------------------------------------------------------------
 local function main()
   reaper.ClearConsole()
-  local ok, path = reaper.GetUserFileNameForRead("", "Choisir le CSV UCS", "csv")
+  local ok, path = reaper.GetUserFileNameForRead("", "Choose the UCS CSV file", "csv")
   if not ok then return end
 
   local entries, err = load_entries(path)
   if not entries then reaper.MB(err, SCRIPT_NAME, 0); return end
 
   local regs = get_regions()
-  if #regs == 0 then reaper.MB("Aucune région dans le projet.", SCRIPT_NAME, 0); return end
+  if #regs == 0 then reaper.MB("No regions in the project.", SCRIPT_NAME, 0); return end
 
   local matched = match_by_name(entries, regs)
   local renamed = false
 
   if not matched then
     if #entries ~= #regs then
-      local r = reaper.MB(("Le CSV contient %d ligne(s) et le projet %d région(s).\n" ..
-        "Les régions seront associées dans l'ordre de la timeline (les surplus sont ignorés).\n\nContinuer ?")
+      local r = reaper.MB(("The CSV has %d row(s) and the project has %d region(s).\n" ..
+        "Regions will be matched in timeline order (extra items are ignored).\n\nContinue?")
         :format(#entries, #regs), SCRIPT_NAME, 1)
       if r ~= 1 then return end
     end
@@ -267,26 +269,26 @@ local function main()
     reaper.Undo_BeginBlock2(proj)
     for i = 1, n do
       local r = regs[i]
-      log(("Région %d : \"%s\"  ->  \"%s\""):format(r.idx, r.name, entries[i].filename))
-      reaper.SetProjectMarker4(proj, r.idx, true, r.pos, r.rend, entries[i].filename, 0, 0) -- couleur 0 = inchangée
+      log(("Region %d: \"%s\"  ->  \"%s\""):format(r.idx, r.name, entries[i].filename))
+      reaper.SetProjectMarker4(proj, r.idx, true, r.pos, r.rend, entries[i].filename, 0, 0) -- color 0 = unchanged
       r.name = entries[i].filename
       matched[i] = r
     end
-    reaper.Undo_EndBlock2(proj, "UCS : renommer les régions depuis le CSV", -1)
+    reaper.Undo_EndBlock2(proj, "UCS: rename regions from CSV", -1)
     renamed = true
   else
-    log(("Toutes les lignes du CSV correspondent à des régions existantes (%d)."):format(#entries))
+    log(("All CSV rows match existing regions (%d)."):format(#entries))
   end
 
   local _, rdir = reaper.GetSetProjectInfo_String(proj, "RENDER_FILE", "", false)
-  if rdir == "" then rdir = "(dossier du projet)" end
-  local q = reaper.MB(((renamed and "Régions renommées.\n\n" or "") ..
-    "Rendre maintenant %d fichier(s) avec leurs métadonnées ?\n\nDossier : %s\n" ..
-    "Format : celui de ton dernier rendu (vérifie qu'il est en WAV).")
+  if rdir == "" then rdir = "(project folder)" end
+  local q = reaper.MB(((renamed and "Regions renamed.\n\n" or "") ..
+    "Render %d file(s) with their metadata now?\n\nFolder: %s\n" ..
+    "Format: from your last render (make sure it is WAV).")
     :format(#entries, rdir), SCRIPT_NAME, 4)
   if q == 6 then
     render_all(entries, matched)
-    reaper.MB("Rendu terminé. Détails dans la console.", SCRIPT_NAME, 0)
+    reaper.MB("Render complete. See the console for details.", SCRIPT_NAME, 0)
   end
 end
 

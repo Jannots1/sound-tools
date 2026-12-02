@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <index version="1" name="sound-tools">
   <category name="UCS">
-    <reapack name="UCS_CSV_to_Regions_and_Render.lua" type="script" desc="UCS : CSV -> noms de régions + rendu WAV avec métadonnées">
+    <reapack name="UCS_CSV_to_Regions_and_Render.lua" type="script" desc="UCS: CSV -> region names + WAV render with embedded metadata">
       <version name="1.0" author="Jannots1">
+        <source main="main">https://github.com/Jannots1/sound-tools/raw/a5b66e1/reaper/UCS_CSV_to_Regions_and_Render.lua</source>
+      </version>
+      <version name="1.1" author="Jannots1">
+        <changelog><![CDATA[English translation of comments and UI messages.]]></changelog>
         <source main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/UCS_CSV_to_Regions_and_Render.lua</source>
       </version>
     </reapack>

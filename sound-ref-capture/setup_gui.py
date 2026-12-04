@@ -64,6 +64,7 @@ class SetupWindow:
                        cfg, kind="dir")
         self._check_row(obs, 6, "Start OBS automatically if it is not running",
                         "OBS_LAUNCH_IF_NEEDED", cfg)
+        self._text_row(obs, 7, "Stop hotkey (global)\ne.g. ctrl+alt+s, f10", "STOP_HOTKEY", cfg)
 
         # --- Unreal -----------------------------------------------------------
         ue = self._section("Unreal", 2)
@@ -142,7 +143,7 @@ class SetupWindow:
     def _scene_row(self, parent, row, cfg):
         var = tk.StringVar(value=cfg["OBS_SCENE"])
         self.vars["OBS_SCENE"] = var
-        ttk.Label(parent, text="Scene to activate\n(empty = current scene)").grid(
+        ttk.Label(parent, text="Scene for 'whole OBS scene'\n(empty = current scene)").grid(
             row=row, column=0, sticky="w", padx=(0, 8), pady=2)
         self.scene_box = ttk.Combobox(parent, textvariable=var, width=40)
         self.scene_box.grid(row=row, column=1, sticky="w", pady=2)
@@ -213,6 +214,12 @@ class SetupWindow:
         except ValueError:
             errors.append("WebSocket port: a number between 1 and 65535.")
 
+        try:
+            import capture_ui
+            capture_ui.parse_hotkey(data["STOP_HOTKEY"])
+        except ValueError as err:
+            errors.append(f"Stop hotkey: {err}.")
+
         if data["OBS_LAUNCH_IF_NEEDED"] and not Path(data["OBS_EXE"].strip() or "_").is_file():
             warnings.append("obs64.exe not found: OBS cannot be started automatically.")
         if data["OBS_PASSWORD"] in ("", "CHANGE_ME"):
@@ -247,7 +254,8 @@ class SetupWindow:
             return
         data["OBS_PORT"] = int(data["OBS_PORT"])
         for key in ("REAPER_TEMPLATE", "PROJECTS_DIR", "REAPER_EXE", "OBS_EXE",
-                    "OBS_RECORD_DIR", "UNREAL_OBJECT_FILE", "VIDEO_TRACK_NAME", "OBS_HOST"):
+                    "OBS_RECORD_DIR", "UNREAL_OBJECT_FILE", "VIDEO_TRACK_NAME", "OBS_HOST",
+                    "STOP_HOTKEY"):
             data[key] = data[key].strip()
         try:
             self.app.save_config(data)

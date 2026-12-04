@@ -4,9 +4,12 @@ sound_ref_capture.py
 ====================
 Automates the "reference video -> REAPER project" workflow for an Unreal object:
 
-  1. Gets the name of the object you are working on in Unreal.
-  2. Drives OBS Studio (obs-websocket v5): starts recording, stops on demand
-     (S / Enter / Esc / Ctrl+C) and gets the exact path of the recorded file.
+  1. Start window: asks for the object name (shows the REAPER project path) and
+     what to capture: an Unreal window (OBS scene set up automatically) or a
+     whole OBS scene.
+  2. Drives OBS Studio (obs-websocket v5): starts recording; stops with the
+     always-on-top REC window, the global hotkey (Ctrl+Alt+S by default), or
+     in OBS itself; gets the path of the recorded file.
   3. Creates <PROJECTS_DIR>/<Object>/ (never overwrites: timestamp suffix if the
      name exists) and, if a template is set, copies it to <Object>.RPP.
      With no template, REAPER starts a new project (REAPER's own default
@@ -23,9 +26,10 @@ Requirements
 Usage
 -----
     python sound_ref_capture.py --setup             # settings window (saved permanently)
-    python sound_ref_capture.py                     # name from OBJECT_NAME / Unreal / prompt
-    python sound_ref_capture.py --object "Door_Metal_Heavy"
-    python sound_ref_capture.py --video "D:\\Captures\\clip.mp4" --object Lamp   # skip OBS
+    python sound_ref_capture.py                     # start window (name prefilled from Unreal)
+    python sound_ref_capture.py --object "Door_Metal_Heavy"           # name prefilled
+    python sound_ref_capture.py --object Lamp --no-dialog            # no window at start
+    python sound_ref_capture.py --video "D:\\Captures\\clip.mp4"      # skip OBS
 """
 
 from __future__ import annotations
@@ -76,11 +80,16 @@ OBS_PORT = 4455                    # OBS > Tools > WebSocket Server Settings
 OBS_PASSWORD = "CHANGE_ME"         # same place ("" if authentication is disabled)
 OBS_LAUNCH_IF_NEEDED = True        # start OBS if it does not answer
 OBS_LAUNCH_TIMEOUT_S = 30          # max wait for the WebSocket after starting OBS
-# OBS scene to activate before recording (Unreal window capture + Desktop Audio).
-# "" = keep the current scene.
-OBS_SCENE = "Unreal Capture"
+# Scene used by the "whole OBS scene" capture choice. "" = keep the current scene.
+OBS_SCENE = ""
+# Scene and source the script creates in OBS to record only the Unreal window
+# (Window Capture, Windows 10 capture method). The global Desktop Audio is recorded too.
+OBS_UNREAL_SCENE = "SoundRef - Unreal Window"
+OBS_UNREAL_SOURCE = "SoundRef Unreal Window"
 # Recording folder forced on OBS. None = keep the one set in OBS.
 OBS_RECORD_DIR: Path | None = None
+# Global hotkey that stops the recording, even while Unreal has the focus.
+STOP_HOTKEY = "ctrl+alt+s"
 
 # --- REAPER ------------------------------------------------------------------
 REAPER_EXE = Path(r"C:\Program Files\REAPER (x64)\reaper.exe")
@@ -121,6 +130,7 @@ CONFIG_SPEC: dict[str, str] = {
     "OBS_SCENE": "str",
     "OBS_RECORD_DIR": "path_opt",
     "OBS_LAUNCH_IF_NEEDED": "bool",
+    "STOP_HOTKEY": "str",
     "UNREAL_OBJECT_FILE": "path",
 }
 
@@ -223,8 +233,8 @@ def video_track_name() -> str:
     return (VIDEO_TRACK_NAME or "").strip() or DEFAULT_VIDEO_TRACK_NAME
 
 
-def sanitize_object_name(raw: str) -> str:
-    """Makes a name usable as a Windows file/folder name.
+def sanitize_object_name(raw: str, quiet: bool = False) -> str:
+    """Makes a name usable as a Windows file/folder name (quiet = no log line).
 
     - replaces forbidden characters with "_",
     - strips trailing spaces and dots (refused by Windows),
@@ -245,7 +255,7 @@ def sanitize_object_name(raw: str) -> str:
     if len(cleaned) > 120:                            # margin for MAX_PATH
         cleaned = cleaned[:120].rstrip(" ._")
 
-    if cleaned != name:
+    if cleaned != name and not quiet:
         log.warning("Object name cleaned: '%s' -> '%s'", name, cleaned)
     return cleaned
 
@@ -340,40 +350,80 @@ def connect_obs():
     return client
 
 
-def _wait_stop_key() -> None:
-    """Blocks until S / Enter / Esc (or Ctrl+C), showing the elapsed time."""
-    import msvcrt  # Windows only
-    start = time.monotonic()
-    log.info(">>> RECORDING — press [S], [Enter] or [Esc] to stop <<<")
-    try:
-        while True:
-            if msvcrt.kbhit():
-                key = msvcrt.getwch()
-                if key.lower() == "s" or key in ("\r", "\n", "\x1b"):
-                    break
-            elapsed = int(time.monotonic() - start)
-            print(f"\r    ● REC  {elapsed // 60:02d}:{elapsed % 60:02d}", end="", flush=True)
-            time.sleep(0.2)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        print()
+def _setup_unreal_window_scene(client, window: dict) -> str:
+    """Creates/updates the OBS scene that records only the given Unreal window.
+
+    Scene OBS_UNREAL_SCENE holds one Window Capture source (OBS_UNREAL_SOURCE),
+    retargeted to the current Unreal window on every run and fitted to the canvas.
+    The global Desktop Audio source is recorded in every scene, so the sound comes too.
+    """
+    import capture_ui
+    window_setting = capture_ui.obs_window_string(window)
+    settings = {"window": window_setting, "method": 2,      # 2 = Windows 10 (1903+) capture: works with GPU windows
+                "client_area": True, "cursor": False}
+
+    scenes = [s["sceneName"] for s in client.get_scene_list().scenes]
+    if OBS_UNREAL_SCENE not in scenes:
+        client.create_scene(OBS_UNREAL_SCENE)
+        log.info("OBS scene created: %s", OBS_UNREAL_SCENE)
+
+    inputs = [i["inputName"] for i in client.get_input_list().inputs]
+    if OBS_UNREAL_SOURCE not in inputs:
+        client.create_input(OBS_UNREAL_SCENE, OBS_UNREAL_SOURCE, "window_capture", settings, True)
+        log.info("OBS source created: %s", OBS_UNREAL_SOURCE)
+    else:
+        client.set_input_settings(OBS_UNREAL_SOURCE, settings, True)
+        items = [i["sourceName"] for i in client.get_scene_item_list(OBS_UNREAL_SCENE).scene_items]
+        if OBS_UNREAL_SOURCE not in items:
+            client.create_scene_item(OBS_UNREAL_SCENE, OBS_UNREAL_SOURCE, True)
+
+    # Fit the window into the canvas (keeps the aspect ratio, centred).
+    video = client.get_video_settings()
+    item_id = client.get_scene_item_id(OBS_UNREAL_SCENE, OBS_UNREAL_SOURCE).scene_item_id
+    client.set_scene_item_enabled(OBS_UNREAL_SCENE, item_id, True)
+    client.set_scene_item_transform(OBS_UNREAL_SCENE, item_id, {
+        "positionX": 0, "positionY": 0, "alignment": 5,          # top-left
+        "boundsType": "OBS_BOUNDS_SCALE_INNER", "boundsAlignment": 0,
+        "boundsWidth": video.base_width, "boundsHeight": video.base_height,
+    })
+    log.info("Capturing the Unreal window: %s", window["title"])
+    return OBS_UNREAL_SCENE
 
 
-def record_with_obs() -> Path:
-    """Starts the OBS recording, waits for the stop key, returns the file path."""
+def _newest_recording(folder: str, since: float) -> Path:
+    """Most recent video file in the OBS recording folder, written after `since`."""
+    exts = {".mkv", ".mp4", ".mov", ".flv", ".ts", ".m3u8", ".hybrid_mp4"}
+    files = [p for p in Path(folder).glob("*") if p.suffix.lower() in exts and p.stat().st_mtime >= since]
+    if not files:
+        raise WorkflowError(f"Recording stopped in OBS, but no new video was found in {folder}")
+    return max(files, key=lambda p: p.stat().st_mtime)
+
+
+def record_with_obs(object_name: str, capture: dict) -> Path:
+    """Records with OBS until Stop (REC window, hotkey, or OBS itself). Returns the file path.
+
+    capture = {"type": "window", "window": {...}}  -> only that Unreal window
+            | {"type": "scene"}                     -> the whole OBS_SCENE (or the current scene)
+    """
+    import capture_ui
     client = connect_obs()
+    previous_scene = None
     try:
         status = client.get_record_status()
         if status.output_active:
             raise WorkflowError("OBS is already recording. Stop that recording, then run again.")
 
-        if OBS_SCENE:
+        previous_scene = client.get_current_program_scene().current_program_scene_name
+        if capture["type"] == "window":
+            scene = _setup_unreal_window_scene(client, capture["window"])
+        else:
+            scene = OBS_SCENE or previous_scene
             scenes = [s["sceneName"] for s in client.get_scene_list().scenes]
-            if OBS_SCENE not in scenes:
-                raise WorkflowError(f"OBS scene '{OBS_SCENE}' not found. Available scenes: {scenes}")
-            client.set_current_program_scene(OBS_SCENE)
-            log.info("Active OBS scene: %s", OBS_SCENE)
+            if scene not in scenes:
+                raise WorkflowError(f"OBS scene '{scene}' not found. Available scenes: {scenes}")
+        if scene != previous_scene:
+            client.set_current_program_scene(scene)
+        log.info("Active OBS scene: %s", scene)
 
         if OBS_RECORD_DIR is not None:
             OBS_RECORD_DIR.mkdir(parents=True, exist_ok=True)
@@ -384,15 +434,31 @@ def record_with_obs() -> Path:
             except Exception as err:
                 log.warning("Cannot set the recording folder (%s): keeping the one set in OBS.", err)
 
+        started = time.time()
         client.start_record()
-        log.info("OBS recording started.")
-        _wait_stop_key()
+        log.info("OBS recording started. Stop it with the REC window, %s, or in OBS.", STOP_HOTKEY.upper())
+        try:
+            reason = capture_ui.wait_for_stop(
+                object_name, STOP_HOTKEY,
+                stopped_elsewhere=lambda: not client.get_record_status().output_active, log=log)
+        except KeyboardInterrupt:
+            reason = "button"
 
-        log.info("Stopping the recording…")
-        resp = client.stop_record()
-        video = Path(resp.output_path)      # StopRecord returns the exact file path
+        if reason == "external":
+            log.info("Recording stopped in OBS.")
+            time.sleep(1.0)
+            video = _newest_recording(client.get_record_directory().record_directory, started - 2)
+        else:
+            log.info("Stopping the recording…")
+            video = Path(client.stop_record().output_path)   # StopRecord returns the exact file path
         log.info("File recorded by OBS: %s", video)
     finally:
+        if previous_scene:
+            try:
+                if client.get_current_program_scene().current_program_scene_name != previous_scene:
+                    client.set_current_program_scene(previous_scene)   # give OBS back as it was
+            except Exception:
+                pass
         try:
             client.disconnect()
         except Exception:
@@ -405,41 +471,33 @@ def record_with_obs() -> Path:
 # -----------------------------------------------------------------------------
 # Object name
 # -----------------------------------------------------------------------------
-def _read_unreal_object_file() -> str | None:
-    """Reads the name written by Unreal. Returns None if missing or unreadable."""
+def default_object_name() -> str:
+    """Name to prefill: OBJECT_NAME, else the Unreal file if recent, else ""."""
+    if OBJECT_NAME.strip():
+        return OBJECT_NAME.strip()
     if not UNREAL_OBJECT_FILE.is_file():
-        return None
+        return ""
     try:
         data = json.loads(UNREAL_OBJECT_FILE.read_text(encoding="utf-8"))
         name = str(data.get("object_name", "")).strip()
     except Exception as err:
         log.warning("Unreadable Unreal file (%s): %s", UNREAL_OBJECT_FILE, err)
-        return None
-    if not name:
-        return None
-
+        return ""
     age_h = (time.time() - UNREAL_OBJECT_FILE.stat().st_mtime) / 3600
-    if age_h > UNREAL_OBJECT_MAX_AGE_H:
-        answer = input(f"The name from Unreal ('{name}') is {age_h:.0f} h old. Use it? [y/N] ").strip().lower()
-        if answer not in ("y", "yes"):
-            return None
-    return name
+    return name if age_h <= UNREAL_OBJECT_MAX_AGE_H else ""
 
 
-def resolve_object_name(cli_name: str | None) -> str:
-    """Picks the name by priority: CLI > OBJECT_NAME > Unreal > prompt."""
-    if cli_name:
-        source, raw = "--object argument", cli_name
-    elif OBJECT_NAME.strip():
-        source, raw = "OBJECT_NAME variable", OBJECT_NAME
-    else:
-        raw = _read_unreal_object_file()
-        source = f"Unreal file ({UNREAL_OBJECT_FILE})"
-        if not raw:
-            source = "prompt"
-            raw = input("Name of the object you are working on in Unreal: ")
-    log.info("Object name (%s): %s", source, raw)
-    return sanitize_object_name(raw)
+def project_preview(raw_name: str) -> str:
+    """Text shown under the name field: the REAPER project that will be created."""
+    try:
+        name = sanitize_object_name(raw_name, quiet=True)
+    except WorkflowError as err:
+        return str(err)
+    final = unique_project_name(name)
+    text = f"REAPER project: {PROJECTS_DIR / final / (final + '.RPP')}"
+    if final != name:
+        text += "\n(a project with this name exists: a date and time are added)"
+    return text
 
 
 # -----------------------------------------------------------------------------
@@ -461,6 +519,17 @@ def find_reaper() -> Path:
     raise WorkflowError(f"REAPER not found. Fix reaper.exe in the settings (--setup). Current: {REAPER_EXE}")
 
 
+def unique_project_name(base: str) -> str:
+    """Object, else Object_YYYYMMDD_HHMMSS (then _2, _3… as a last resort)."""
+    if not (PROJECTS_DIR / base).exists():
+        return base
+    stamp = f"{dt.datetime.now():%Y%m%d_%H%M%S}"
+    name, n = f"{base}_{stamp}", 2
+    while (PROJECTS_DIR / name).exists():
+        name, n = f"{base}_{stamp}_{n}", n + 1
+    return name
+
+
 def create_project(object_name: str) -> tuple[Path, bool]:
     """Creates a unique project folder and returns (path of the .RPP, is_new_project).
 
@@ -473,16 +542,9 @@ def create_project(object_name: str) -> tuple[Path, bool]:
                             f"  -> Fix it with --setup, or clear the field to start from a new project.")
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Unique name: Object, else Object_YYYYMMDD_HHMMSS (then _2, _3… as a last resort).
-    base = object_name
-    project_name = base
-    if (PROJECTS_DIR / project_name).exists():
-        project_name = f"{base}_{dt.datetime.now():%Y%m%d_%H%M%S}"
-        n = 2
-        while (PROJECTS_DIR / project_name).exists():
-            project_name = f"{base}_{dt.datetime.now():%Y%m%d_%H%M%S}_{n}"
-            n += 1
-        log.warning("A project '%s' already exists: new name '%s'", base, project_name)
+    project_name = unique_project_name(object_name)
+    if project_name != object_name:
+        log.warning("A project '%s' already exists: new name '%s'", object_name, project_name)
 
     project_dir = PROJECTS_DIR / project_name
     project_dir.mkdir(parents=True)          # fails if it exists: nothing can be overwritten
@@ -558,8 +620,10 @@ def main() -> int:
     setup_logging()
     parser = argparse.ArgumentParser(description="OBS capture -> REAPER project for an Unreal object.")
     parser.add_argument("--object", "--objet", dest="object",
-                        help="Object name (overrides everything else).")
+                        help="Object name, prefilled in the start window.")
     parser.add_argument("--video", help="Existing video: skips the OBS capture.")
+    parser.add_argument("--no-dialog", action="store_true",
+                        help="No start window: uses --object and the main Unreal window.")
     parser.add_argument("--setup", action="store_true",
                         help="Opens the settings window (template, folders, OBS…) and exits.")
     args = parser.parse_args()
@@ -579,17 +643,33 @@ def main() -> int:
         log.info("Settings: %s", CONFIG_FILE)
 
         # The name comes BEFORE the capture: a typo does not cost you the take.
-        step(1, "Object name")
-        object_name = resolve_object_name(args.object)
+        step(1, "Object name and capture target")
+        if args.video and not Path(args.video).is_file():
+            raise WorkflowError(f"Video file missing: {args.video}")
+        if args.no_dialog:
+            if not args.object:
+                raise WorkflowError("--no-dialog needs --object.")
+            object_name = sanitize_object_name(args.object)
+            import capture_ui
+            windows = [] if args.video else capture_ui.list_unreal_windows()
+            capture = {"type": "window", "window": windows[0]} if windows else {"type": "scene"}
+        else:
+            import capture_ui
+            scene_label = f"Whole OBS scene: {OBS_SCENE}" if OBS_SCENE else "Whole OBS scene (current scene)"
+            session = capture_ui.ask_session(args.object or default_object_name(), project_preview,
+                                             scene_label, with_capture=not args.video)
+            if session is None:
+                raise WorkflowError("Cancelled: nothing was recorded.")
+            object_name = sanitize_object_name(session["name"])
+            capture = session["capture"]
+        log.info("Object name: %s", object_name)
 
         step(2, "Video + audio capture with OBS")
         if args.video:
             video = Path(args.video)
-            if not video.is_file():
-                raise WorkflowError(f"Video file missing: {video}")
             log.info("OBS capture skipped, video given: %s", video)
         else:
-            video = record_with_obs()
+            video = record_with_obs(object_name, capture)
 
         step(3, "REAPER project")
         rpp, new_project = create_project(object_name)

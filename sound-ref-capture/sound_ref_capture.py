@@ -661,10 +661,21 @@ def main() -> int:
             capture = {"type": "window", "window": windows[0]} if windows else {"type": "scene"}
         else:
             import capture_ui
-            scene_label = f"Whole OBS scene: {OBS_SCENE}" if OBS_SCENE else "Whole OBS scene (current scene)"
+            import setup_gui
+
+            def scene_label() -> str:
+                return f"Whole OBS scene: {OBS_SCENE}" if OBS_SCENE else "Whole OBS scene (current scene)"
+
+            def open_settings(parent):
+                # Settings window over the start window; saving updates this module's settings.
+                if not setup_gui.run(sys.modules[__name__], parent):
+                    return None
+                return {"scene_label": scene_label(), "hotkey_text": STOP_HOTKEY}
+
             session = capture_ui.ask_session(args.object or default_object_name(), project_preview,
-                                             scene_label, with_capture=not args.video,
-                                             hotkey_text=STOP_HOTKEY, log=log)
+                                             scene_label(), with_capture=not args.video,
+                                             hotkey_text=STOP_HOTKEY, log=log,
+                                             open_settings=open_settings)
             if session is None:
                 raise WorkflowError("Cancelled: nothing was recorded.")
             object_name = sanitize_object_name(session["name"])

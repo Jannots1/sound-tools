@@ -102,7 +102,7 @@ pip install obsws-python
 ```
 
 - OBS 28+: **Tools > WebSocket Server Settings**, enable it, and enter the port and password in the settings window. No scene to create: the script sets up the Unreal window capture itself. Any recording format REAPER reads works (MKV and MP4 tested).
-- Settings window: `SoundRef_Capture.bat --setup` (it also opens on the first run). Pick the template (optional), projects folder, `reaper.exe`, OBS WebSocket port/password, the scene used by the "whole OBS scene" choice (**Read OBS scenes** also tests the connection) and the stop hotkey. Settings are saved in `%APPDATA%\SoundRefCapture\config.json`, outside the repository, so updates keep them. The OBS password is stored there in plain text.
+- Settings window: **Settings…** in the start window, or `SoundRef_Capture.bat --setup` (it also opens on the first run). Changes made from the start window apply right away. Pick the template (optional), projects folder, `reaper.exe`, OBS WebSocket port/password, the scene used by the "whole OBS scene" choice (**Read OBS scenes** also tests the connection) and the stop hotkey. Settings are saved in `%APPDATA%\SoundRefCapture\config.json`, outside the repository, so updates keep them. The OBS password is stored there in plain text.
 - Run `SoundRef_Capture.bat` (or `python sound_ref_capture.py`) from the ReaPack folder above. Without any window at start: `--object Door_Metal_Heavy --no-dialog`. Test without OBS: `--object Test --video D:\clip.mp4`. From a clone of this repository, the Python script uses `reaper/SoundRef_Import_Reference_Video.lua`.
 
 ### Stream Deck

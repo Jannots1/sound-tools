@@ -63,6 +63,14 @@
       </version>
       <version name="1.2" author="Jannots1">
         <changelog><![CDATA[Also installs the SoundRef capture tool next to this script (Python start and REC windows, settings window, SoundRef_Capture.bat launcher for a Stream Deck).]]></changelog>
+        <source main="main">https://github.com/Jannots1/sound-tools/raw/310bca8/reaper/SoundRef_Import_Reference_Video.lua</source>
+        <source file="sound_ref_capture.py">https://github.com/Jannots1/sound-tools/raw/310bca8/sound-ref-capture/sound_ref_capture.py</source>
+        <source file="setup_gui.py">https://github.com/Jannots1/sound-tools/raw/310bca8/sound-ref-capture/setup_gui.py</source>
+        <source file="capture_ui.py">https://github.com/Jannots1/sound-tools/raw/310bca8/sound-ref-capture/capture_ui.py</source>
+        <source file="SoundRef_Capture.bat">https://github.com/Jannots1/sound-tools/raw/310bca8/sound-ref-capture/SoundRef_Capture.bat</source>
+      </version>
+      <version name="1.3" author="Jannots1">
+        <changelog><![CDATA[Settings… button in the capture start window (changes apply right away).]]></changelog>
         <source main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/SoundRef_Import_Reference_Video.lua</source>
         <source file="sound_ref_capture.py">https://github.com/Jannots1/sound-tools/raw/main/sound-ref-capture/sound_ref_capture.py</source>
         <source file="setup_gui.py">https://github.com/Jannots1/sound-tools/raw/main/sound-ref-capture/setup_gui.py</source>

@@ -22,14 +22,23 @@ from tkinter import filedialog, messagebox, ttk
 
 
 class SetupWindow:
-    """Settings window. `app` is the sound_ref_capture module, already loaded."""
+    """Settings window. `app` is the sound_ref_capture module, already loaded.
 
-    def __init__(self, app):
+    parent: open as a modal window over another window (e.g. the start window).
+    """
+
+    def __init__(self, app, parent=None):
         self.app = app
+        self.parent = parent
         self.saved = False
         self.vars: dict[str, tk.Variable] = {}
 
-        self.root = tk.Tk()
+        if parent is None:
+            self.root = tk.Tk()
+        else:
+            self.root = tk.Toplevel(parent)
+            self.root.transient(parent)
+            self.root.attributes("-topmost", True)   # above the start window, which is topmost too
         self.root.title("SoundRef — Settings")
         self.root.resizable(True, False)
         self.root.minsize(720, 0)
@@ -266,13 +275,18 @@ class SetupWindow:
         self.root.destroy()
 
     def show(self) -> bool:
-        self.root.mainloop()
+        if self.parent is None:
+            self.root.mainloop()
+        else:
+            self.root.grab_set()                     # modal: the start window waits
+            self.root.focus_force()
+            self.parent.wait_window(self.root)
         return self.saved
 
 
-def run(app) -> bool:
+def run(app, parent=None) -> bool:
     """Opens the window. Returns True if the settings were saved."""
-    return SetupWindow(app).show()
+    return SetupWindow(app, parent).show()
 
 
 if __name__ == "__main__":

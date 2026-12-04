@@ -172,15 +172,18 @@ def _start_hotkey(text: str, log=None):
 # Session dialog: object name + what to capture
 # -----------------------------------------------------------------------------
 def ask_session(default_name: str, preview_path, scene_label: str, with_capture: bool = True,
-                hotkey_text: str = "", log=None):
+                hotkey_text: str = "", log=None, open_settings=None):
     """Asks for the object name (and the capture target). Returns a dict or None if cancelled.
 
     preview_path(name) -> str : text shown under the name (REAPER project path or error).
     scene_label              : label of the "whole OBS scene" choice.
     hotkey_text              : global hotkey that presses "Start recording" (e.g. from a Stream Deck).
+    open_settings(parent)    : opens the settings window over this one; returns None if nothing
+                               was saved, else {"scene_label": str, "hotkey_text": str}.
     Result: {"name": str, "capture": {"type": "window", "window": dict} | {"type": "scene"}}
     """
     result: dict | None = None
+    state = {"scene_label": scene_label, "hotkey_text": hotkey_text, "settings_open": False}
     hotkey = _start_hotkey(hotkey_text, log) if hotkey_text and with_capture else None
     root = tk.Tk()
     root.title("SoundRef — New capture")
@@ -206,24 +209,32 @@ def ask_session(default_name: str, preview_path, scene_label: str, with_capture:
 
     choices: list[dict] = []
     capture_var = tk.StringVar()
+    box = None
     if with_capture:
         ttk.Label(frame, text="Capture").grid(row=2, column=0, sticky="w", padx=(0, 8))
         box = ttk.Combobox(frame, textvariable=capture_var, state="readonly")
         box.grid(row=2, column=1, sticky="ew")
 
-        def refresh():
-            choices.clear()
-            for w in list_unreal_windows():
-                choices.append({"label": f"Unreal window: {w['title']}",
-                                "capture": {"type": "window", "window": w}})
-            choices.append({"label": scene_label, "capture": {"type": "scene"}})
-            box["values"] = [c["label"] for c in choices]
-            box.current(0)
+    def refresh():
+        if box is None:
+            return
+        previous = capture_var.get()
+        choices.clear()
+        for w in list_unreal_windows():
+            choices.append({"label": f"Unreal window: {w['title']}",
+                            "capture": {"type": "window", "window": w}})
+        choices.append({"label": state["scene_label"], "capture": {"type": "scene"}})
+        labels = [c["label"] for c in choices]
+        box["values"] = labels
+        box.current(labels.index(previous) if previous in labels else 0)
+
+    if with_capture:
         refresh()
         ttk.Button(frame, text="Refresh", command=refresh).grid(row=2, column=2, padx=(6, 0))
 
     buttons = ttk.Frame(frame)
-    buttons.grid(row=3, column=0, columnspan=3, sticky="e", pady=(12, 0))
+    buttons.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(12, 0))
+    buttons.columnconfigure(1, weight=1)
 
     def on_ok(*_):
         nonlocal result
@@ -237,12 +248,45 @@ def ask_session(default_name: str, preview_path, scene_label: str, with_capture:
         result = {"name": name_var.get(), "capture": capture}
         root.destroy()
 
-    if hotkey:
-        ttk.Label(buttons, text=f"or press {hotkey_text.upper()}", foreground="gray") \
-            .grid(row=0, column=0, padx=(0, 12))
-    ttk.Button(buttons, text="Cancel", command=root.destroy).grid(row=0, column=1, padx=4)
+    hint = ttk.Label(buttons, foreground="gray")
+    hint.grid(row=0, column=1, sticky="e", padx=(0, 12))
+
+    def update_hint():
+        hint.configure(text=f"or press {state['hotkey_text'].upper()}" if hotkey else "")
+    update_hint()
+
+    def on_settings():
+        nonlocal hotkey
+        if open_settings is None:
+            return
+        state["settings_open"] = True
+        try:
+            changed = open_settings(root)
+        finally:
+            state["settings_open"] = False
+            if hotkey:
+                hotkey.pressed.clear()   # a press made while the settings were open does not count
+        if not changed:
+            root.focus_force()
+            return
+        # Settings saved: refresh what depends on them.
+        state["scene_label"] = changed.get("scene_label", state["scene_label"])
+        update_preview()
+        refresh()
+        new_hotkey = changed.get("hotkey_text", state["hotkey_text"])
+        if with_capture and new_hotkey != state["hotkey_text"]:
+            if hotkey:
+                hotkey.stop()
+            hotkey = _start_hotkey(new_hotkey, log)
+            state["hotkey_text"] = new_hotkey
+            update_hint()
+        root.focus_force()
+
+    if open_settings is not None:
+        ttk.Button(buttons, text="Settings…", command=on_settings).grid(row=0, column=0, sticky="w")
+    ttk.Button(buttons, text="Cancel", command=root.destroy).grid(row=0, column=2, padx=4)
     ttk.Button(buttons, text="Start recording" if with_capture else "Create project",
-               command=on_ok).grid(row=0, column=2)
+               command=on_ok).grid(row=0, column=3)
     root.bind("<Return>", on_ok)
     root.bind("<Escape>", lambda _e: root.destroy())
     name_entry.focus_set()
@@ -251,15 +295,15 @@ def ask_session(default_name: str, preview_path, scene_label: str, with_capture:
     root.after(150, root.focus_force)
 
     def poll_hotkey():
-        if hotkey and hotkey.pressed.is_set():
+        if result is not None:
+            return
+        if hotkey and hotkey.pressed.is_set() and not state["settings_open"]:
             hotkey.pressed.clear()
             on_ok()
-            if result is None:          # empty name: stay open
-                root.after(100, poll_hotkey)
-            return
+            if result is not None:
+                return
         root.after(100, poll_hotkey)
-    if hotkey:
-        root.after(100, poll_hotkey)
+    root.after(100, poll_hotkey)
 
     try:
         root.mainloop()

@@ -88,7 +88,8 @@ OBS_UNREAL_SCENE = "SoundRef - Unreal Window"
 OBS_UNREAL_SOURCE = "SoundRef Unreal Window"
 # Recording folder forced on OBS. None = keep the one set in OBS.
 OBS_RECORD_DIR: Path | None = None
-# Global hotkey that stops the recording, even while Unreal has the focus.
+# Global record/stop hotkey (works while Unreal has the focus, and from a Stream Deck
+# Hotkey action): starts the recording from the start window, stops it from the REC window.
 STOP_HOTKEY = "ctrl+alt+s"
 
 # --- REAPER ------------------------------------------------------------------
@@ -96,8 +97,13 @@ REAPER_EXE = Path(r"C:\Program Files\REAPER (x64)\reaper.exe")
 # Project template (.RPP), never modified. None = new project with REAPER's defaults.
 REAPER_TEMPLATE: Path | None = None
 PROJECTS_DIR = Path.home() / "Documents" / "REAPER Media" / "Objects"
-# Lua ReaScript that imports the video (reaper/ folder of the sound-tools repository).
-REAPER_IMPORT_SCRIPT = Path(__file__).resolve().parent.parent / "reaper" / "SoundRef_Import_Reference_Video.lua"
+# Lua ReaScript that imports the video. Installed by ReaPack next to this script
+# (Scripts/sound-tools/Video); in a clone of the repository it is in reaper/.
+_HERE = Path(__file__).resolve().parent
+REAPER_IMPORT_SCRIPT = next(
+    (p for p in (_HERE / "SoundRef_Import_Reference_Video.lua",
+                 _HERE.parent / "reaper" / "SoundRef_Import_Reference_Video.lua") if p.is_file()),
+    _HERE / "SoundRef_Import_Reference_Video.lua")
 # Track that receives the video. Empty = "VIDEO". Created if missing.
 VIDEO_TRACK_NAME = "VIDEO"
 DEFAULT_VIDEO_TRACK_NAME = "VIDEO"
@@ -657,7 +663,8 @@ def main() -> int:
             import capture_ui
             scene_label = f"Whole OBS scene: {OBS_SCENE}" if OBS_SCENE else "Whole OBS scene (current scene)"
             session = capture_ui.ask_session(args.object or default_object_name(), project_preview,
-                                             scene_label, with_capture=not args.video)
+                                             scene_label, with_capture=not args.video,
+                                             hotkey_text=STOP_HOTKEY, log=log)
             if session is None:
                 raise WorkflowError("Cancelled: nothing was recorded.")
             object_name = sanitize_object_name(session["name"])

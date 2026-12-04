@@ -1,10 +1,17 @@
 -- @description SoundRef: import reference video on VIDEO track
 -- @author Jannots1
--- @version 1.1
+-- @version 1.2
 -- @changelog
+--   1.2: Also installs the SoundRef capture tool next to this script (Python start and REC
+--        windows, settings window, SoundRef_Capture.bat launcher for a Stream Deck).
 --   1.1: New project support (saves it under the requested name). Empty track name = VIDEO.
 --        Import request moved to %APPDATA%\SoundRefCapture\pending_import.txt. English text.
 --   1.0: Initial release.
+-- @provides
+--   [nomain] ../sound-ref-capture/sound_ref_capture.py > sound_ref_capture.py
+--   [nomain] ../sound-ref-capture/setup_gui.py > setup_gui.py
+--   [nomain] ../sound-ref-capture/capture_ui.py > capture_ui.py
+--   [nomain] ../sound-ref-capture/SoundRef_Capture.bat > SoundRef_Capture.bat
 -- @about
 --   Puts a reference video on the "VIDEO" track of the active project, at 0 s,
 --   then saves the project. The track is created at the top if it does not exist.

@@ -147,21 +147,41 @@ class GlobalHotkey(threading.Thread):
         return self.ok
 
     def stop(self):
+        """Unregisters the hotkey and waits for the thread, so it can be registered again."""
         if self._tid and self.ok:
             _user32.PostThreadMessageW(self._tid, _WM_QUIT, 0, 0)
+            self.join(2)
+
+
+def _start_hotkey(text: str, log=None):
+    """Starts a GlobalHotkey, or returns None (invalid or already used: logged)."""
+    try:
+        hotkey = GlobalHotkey(text)
+    except ValueError as err:
+        if log:
+            log.warning("Invalid record/stop hotkey '%s' (%s): use the buttons.", text, err)
+        return None
+    if hotkey.start_and_wait():
+        return hotkey
+    if log:
+        log.warning("Hotkey %s is already used by another program: use the buttons.", text)
+    return None
 
 
 # -----------------------------------------------------------------------------
 # Session dialog: object name + what to capture
 # -----------------------------------------------------------------------------
-def ask_session(default_name: str, preview_path, scene_label: str, with_capture: bool = True):
+def ask_session(default_name: str, preview_path, scene_label: str, with_capture: bool = True,
+                hotkey_text: str = "", log=None):
     """Asks for the object name (and the capture target). Returns a dict or None if cancelled.
 
     preview_path(name) -> str : text shown under the name (REAPER project path or error).
     scene_label              : label of the "whole OBS scene" choice.
+    hotkey_text              : global hotkey that presses "Start recording" (e.g. from a Stream Deck).
     Result: {"name": str, "capture": {"type": "window", "window": dict} | {"type": "scene"}}
     """
     result: dict | None = None
+    hotkey = _start_hotkey(hotkey_text, log) if hotkey_text and with_capture else None
     root = tk.Tk()
     root.title("SoundRef — New capture")
     root.resizable(True, False)
@@ -217,14 +237,35 @@ def ask_session(default_name: str, preview_path, scene_label: str, with_capture:
         result = {"name": name_var.get(), "capture": capture}
         root.destroy()
 
-    ttk.Button(buttons, text="Cancel", command=root.destroy).grid(row=0, column=0, padx=4)
+    if hotkey:
+        ttk.Label(buttons, text=f"or press {hotkey_text.upper()}", foreground="gray") \
+            .grid(row=0, column=0, padx=(0, 12))
+    ttk.Button(buttons, text="Cancel", command=root.destroy).grid(row=0, column=1, padx=4)
     ttk.Button(buttons, text="Start recording" if with_capture else "Create project",
-               command=on_ok).grid(row=0, column=1)
+               command=on_ok).grid(row=0, column=2)
     root.bind("<Return>", on_ok)
     root.bind("<Escape>", lambda _e: root.destroy())
     name_entry.focus_set()
     name_entry.select_range(0, "end")
-    root.mainloop()
+    # Started from a Stream Deck or a shortcut: bring the window to the front.
+    root.after(150, root.focus_force)
+
+    def poll_hotkey():
+        if hotkey and hotkey.pressed.is_set():
+            hotkey.pressed.clear()
+            on_ok()
+            if result is None:          # empty name: stay open
+                root.after(100, poll_hotkey)
+            return
+        root.after(100, poll_hotkey)
+    if hotkey:
+        root.after(100, poll_hotkey)
+
+    try:
+        root.mainloop()
+    finally:
+        if hotkey:
+            hotkey.stop()               # released so the REC window can register it again
     return result
 
 
@@ -237,19 +278,8 @@ def wait_for_stop(object_name: str, hotkey_text: str, stopped_elsewhere, log=Non
     stopped_elsewhere() -> bool is polled every second (True = OBS no longer records).
     Returns "button", "hotkey" or "external".
     """
-    hotkey = None
-    hotkey_hint = ""
-    try:
-        hotkey = GlobalHotkey(hotkey_text)
-        if hotkey.start_and_wait():
-            hotkey_hint = f"or press {hotkey_text.upper()}"
-        else:
-            if log:
-                log.warning("Hotkey %s is already used by another program: use the Stop button.", hotkey_text)
-            hotkey = None
-    except ValueError as err:
-        if log:
-            log.warning("Invalid stop hotkey '%s' (%s): use the Stop button.", hotkey_text, err)
+    hotkey = _start_hotkey(hotkey_text, log)
+    hotkey_hint = f"or press {hotkey_text.upper()}" if hotkey else ""
 
     reason = "button"
     start = time.monotonic()
@@ -283,10 +313,12 @@ def wait_for_stop(object_name: str, hotkey_text: str, stopped_elsewhere, log=Non
 
     def tick():
         nonlocal last_poll
-        if hotkey and hotkey.pressed.is_set():
-            finish("hotkey")
-            return
         now = time.monotonic()
+        if hotkey and hotkey.pressed.is_set():
+            hotkey.pressed.clear()
+            if now - start >= 1.0:      # ignores a double press of the start button
+                finish("hotkey")
+                return
         if now - last_poll >= 1.0:
             last_poll = now
             try:

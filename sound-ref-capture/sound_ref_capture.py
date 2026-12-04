@@ -206,6 +206,8 @@ def setup_logging() -> None:
         format="%(asctime)s  %(levelname)-7s %(message)s",
         datefmt="%H:%M:%S",
     )
+    # obsws-python logs the WebSocket password in clear text at INFO level: keep only its warnings.
+    logging.getLogger("obsws_python").setLevel(logging.WARNING)
 
 
 def step(num: int, title: str) -> None:

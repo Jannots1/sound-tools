@@ -1,6 +1,6 @@
 ---
 name: ucs
-description: UCS (Universal Category System v8.2.1) sound librarian for the SJANNOT library - naming and tagging recordings, picking CatIDs, writing FX Names / Descriptions / Keywords, auditing and organizing folders, fixing file names, building Soundminer remerge files, and the REAPER UCS workflow (region tags, $region() render wildcards, Auto-Tag with Claude). Use for anything UCS, sound library, Soundminer metadata or sound file naming.
+description: UCS sound librarian (SJANNOT library): CatIDs, FX Names, descriptions, keywords, file naming, folder audits, Soundminer metadata and the REAPER UCS workflow.
 ---
 
 # UCS librarian (SJANNOT library)

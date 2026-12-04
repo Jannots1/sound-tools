@@ -397,9 +397,6 @@ def record_with_obs() -> Path:
             pass
 
     wait_for_file_ready(video)
-    if video.suffix.lower() == ".mkv":
-        log.warning("The video is .mkv: REAPER reads .mp4/.mov better. "
-                    "Tip: OBS > Output > Recording Format = Fragmented MP4 (or enable auto remux).")
     return video
 
 

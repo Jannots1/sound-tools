@@ -88,7 +88,8 @@ OBS_UNREAL_SCENE = "SoundRef - Unreal Window"
 OBS_UNREAL_SOURCE = "SoundRef Unreal Window"
 # Recording folder forced on OBS. None = keep the one set in OBS.
 OBS_RECORD_DIR: Path | None = None
-# Global hotkey that stops the recording, even while Unreal has the focus.
+# Global record/stop hotkey (works while Unreal has the focus, and from a Stream Deck
+# Hotkey action): starts the recording from the start window, stops it from the REC window.
 STOP_HOTKEY = "ctrl+alt+s"
 
 # --- REAPER ------------------------------------------------------------------
@@ -657,7 +658,8 @@ def main() -> int:
             import capture_ui
             scene_label = f"Whole OBS scene: {OBS_SCENE}" if OBS_SCENE else "Whole OBS scene (current scene)"
             session = capture_ui.ask_session(args.object or default_object_name(), project_preview,
-                                             scene_label, with_capture=not args.video)
+                                             scene_label, with_capture=not args.video,
+                                             hotkey_text=STOP_HOTKEY, log=log)
             if session is None:
                 raise WorkflowError("Cancelled: nothing was recorded.")
             object_name = sanitize_object_name(session["name"])

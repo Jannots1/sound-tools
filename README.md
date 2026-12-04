@@ -12,6 +12,7 @@ Tools for recording, naming and tagging sounds with the **Universal Category Sys
 | `reaper/` | `SoundRef_Import_Reference_Video.lua` | Puts a reference video on the `VIDEO` track at 0 s (creates the track if missing) and saves the project. Driven by `sound_ref_capture.py`, or run by hand (asks for the file). |
 | `sound-ref-capture/` | `setup_gui.py` | Settings window for `sound_ref_capture.py` (`--setup`): template, projects folder, executables, OBS connection and scene. |
 | `sound-ref-capture/` | `capture_ui.py` | Start window (object name, REAPER project path, Unreal window to capture) and always-on-top REC window with a Stop button and a global stop hotkey. |
+| `sound-ref-capture/` | `SoundRef_Capture.bat` | Launcher for a Stream Deck **Open** action or a shortcut; the console stays open only on error. |
 | `sound-ref-capture/` | `sound_ref_capture.py` | Python: records the Unreal window with OBS (obs-websocket), creates a REAPER project named after the object (from your template, or a new project), then opens it in REAPER with the video imported. See [Reference video capture](#reference-video-capture-obs--reaper). |
 | `claude/agents/` | `ucs-librarian.md` | Claude Code agent: a UCS librarian with the house style (FX Name rules, descriptions, keywords, library examples). Used by the Auto-Tag script, and usable in any Claude Code session. |
 | `claude/skills/ucs/` | `SKILL.md`, `scripts/` | Claude Code skill `/ucs`: the full UCS librarian (house style, library audit/sort, renaming rules, Soundminer remerge by RecID, REAPER workflow). Copy the folder to `%USERPROFILE%\.claude\skills\ucs`. |
@@ -88,7 +89,7 @@ Values cannot contain `;` or `=` (the script replaces them with `,` and `-`).
 `sound-ref-capture/sound_ref_capture.py` automates starting the sound of a new Unreal object from its reference video:
 
 1. A start window asks for the object name (prefilled from `--object`, `OBJECT_NAME` or the file written by the Unreal snippet at the end of the script) and shows the REAPER project that will be created. Forbidden Windows file name characters are replaced. Pick what to capture: an Unreal window (the script sets up the OBS scene `SoundRef - Unreal Window` with a Window Capture source, Windows 10 capture method, fitted to the canvas) or a whole OBS scene.
-2. Records with OBS through obs-websocket v5. Stop with the always-on-top REC window, the global hotkey (**Ctrl+Alt+S** by default, works while Unreal has the focus) or in OBS itself. The previous OBS scene is restored afterwards. The global Desktop Audio is recorded.
+2. Records with OBS through obs-websocket v5. Stop with the always-on-top REC window, the global record/stop hotkey (**Ctrl+Alt+S** by default, works while Unreal has the focus; it also starts the recording from the start window) or in OBS itself. The previous OBS scene is restored afterwards. The global Desktop Audio is recorded.
 3. Creates `<PROJECTS_DIR>/<Object>/` (timestamp suffix if the name exists). With a template, copies it (never modified) to `<Object>.RPP`. With no template, REAPER starts a new project (its own default project template applies) and it is saved as `<Object>.RPP`.
 4. Opens REAPER with the project and `reaper/SoundRef_Import_Reference_Video.lua`, which puts the video on the video track at 0 s and saves. An empty track name means `VIDEO`; the track is created if missing.
 
@@ -102,6 +103,13 @@ pip install obsws-python
 - Settings window: `python sound_ref_capture.py --setup` (it also opens on the first run). Pick the template (optional), projects folder, `reaper.exe`, OBS WebSocket port/password, the scene used by the "whole OBS scene" choice (**Read OBS scenes** also tests the connection) and the stop hotkey. Settings are saved in `%APPDATA%\SoundRefCapture\config.json`, outside the repository, so updates keep them. The OBS password is stored there in plain text.
 - Run it from this repository (it finds the Lua script in `reaper/`): `python sound_ref_capture.py`. Without any window at start: `python sound_ref_capture.py --object Door_Metal_Heavy --no-dialog`. Test without OBS: `python sound_ref_capture.py --object Test --video D:\clip.mp4`.
 
+
+### Stream Deck
+
+Two buttons, with the built-in Stream Deck actions (no plugin needed):
+
+1. **Launch**: *System > Open*, file `sound-ref-capture\SoundRef_Capture.bat` in your clone of this repository. Opens the start window.
+2. **Record / Stop**: *System > Hotkey*, set to the record/stop hotkey (**Ctrl+Alt+S** by default). In the start window it presses **Start recording**; while recording it stops. A second press within 1 s of the start is ignored.
 
 ## Credits
 

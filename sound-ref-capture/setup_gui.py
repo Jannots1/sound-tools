@@ -64,7 +64,7 @@ class SetupWindow:
                        cfg, kind="dir")
         self._check_row(obs, 6, "Start OBS automatically if it is not running",
                         "OBS_LAUNCH_IF_NEEDED", cfg)
-        self._text_row(obs, 7, "Stop hotkey (global)\ne.g. ctrl+alt+s, f10", "STOP_HOTKEY", cfg)
+        self._text_row(obs, 7, "Record/stop hotkey (global)\ne.g. ctrl+alt+s, f10", "STOP_HOTKEY", cfg)
 
         # --- Unreal -----------------------------------------------------------
         ue = self._section("Unreal", 2)
@@ -218,7 +218,7 @@ class SetupWindow:
             import capture_ui
             capture_ui.parse_hotkey(data["STOP_HOTKEY"])
         except ValueError as err:
-            errors.append(f"Stop hotkey: {err}.")
+            errors.append(f"Record/stop hotkey: {err}.")
 
         if data["OBS_LAUNCH_IF_NEEDED"] and not Path(data["OBS_EXE"].strip() or "_").is_file():
             warnings.append("obs64.exe not found: OBS cannot be started automatically.")

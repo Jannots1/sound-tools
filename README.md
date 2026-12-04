@@ -9,6 +9,8 @@ Tools for recording, naming and tagging sounds with the **Universal Category Sys
 | `reaper/` | `UCS_CSV_to_Regions_and_Render.lua` | Reads a UCS CSV and writes UCS tags into the REAPER region names (`Category=…;CatID=…;Explanations=…;`). Does not render. |
 | `reaper/` | `UCS_Setup_Render_Metadata_Wildcards.lua` | Sets the project render metadata (iXML USER, BWF, INFO) to `$region(Tag)[;]` wildcards, so a normal render writes each region's own UCS metadata. |
 | `reaper/` | `UCS_AutoTag_Claude.lua` | ReaImGui window: reads each region's track names (your sound description), asks Claude Code (`claude -p`, Claude subscription, no API key) for CatID, FX Name, Description and Keywords, lets you review/edit, then writes the region tags. Ships with `UCS_v8.2.1_CatIDs.tsv`. |
+| `reaper/` | `SoundRef_Import_Reference_Video.lua` | Puts a reference video on the `VIDEO` track at 0 s (creates the track if missing) and saves the project. Driven by `sound_ref_capture.py`, or run by hand (asks for the file). |
+| `sound-ref-capture/` | `sound_ref_capture.py` | Python: records the Unreal window with OBS (obs-websocket), copies the REAPER sound design template to a new project named after the object, then opens it in REAPER with the video imported. See [Reference video capture](#reference-video-capture-obs--reaper). |
 | `claude/agents/` | `ucs-librarian.md` | Claude Code agent: a UCS librarian with the house style (FX Name rules, descriptions, keywords, library examples). Used by the Auto-Tag script, and usable in any Claude Code session. |
 | `claude/skills/ucs/` | `SKILL.md`, `scripts/` | Claude Code skill `/ucs`: the full UCS librarian (house style, library audit/sort, renaming rules, Soundminer remerge by RecID, REAPER workflow). Copy the folder to `%USERPROFILE%\.claude\skills\ucs`. |
 | `ucs/` | `UCS_Tagging_Template.csv` | CSV template to fill in (`;` separator). |
@@ -78,6 +80,27 @@ Copy `claude/agents/ucs-librarian.md` to `%USERPROFILE%\.claudegents\` (ReaPack
 | `Library`, `Designer` | Metadata | Library, Designer |
 
 Values cannot contain `;` or `=` (the script replaces them with `,` and `-`).
+
+## Reference video capture (OBS → REAPER)
+
+`sound-ref-capture/sound_ref_capture.py` automates starting the sound of a new Unreal object from its reference video:
+
+1. Gets the object name: `--objet` argument, `OBJECT_NAME` variable, a JSON file written by an Unreal Python snippet (at the end of the script), or keyboard input. Forbidden Windows file name characters are replaced.
+2. Records with OBS through obs-websocket v5; press **S**, **Enter** or **Esc** to stop. The file path comes from OBS.
+3. Copies the template `.RPP` (never modified) to `<PROJECTS_DIR>/<Object>/<Object>.RPP`, with a timestamp suffix if the name exists.
+4. Opens REAPER with the project and `reaper/SoundRef_Import_Reference_Video.lua`, which puts the video on the `VIDEO` track at 0 s and saves.
+
+Setup:
+
+```
+pip install obsws-python
+```
+
+- OBS 28+: **Tools > WebSocket Server Settings**, enable it, copy the port and password into the script. Create a scene (default `Unreal Capture`) with the Unreal window capture and Desktop Audio. Output format: fragmented MP4 (REAPER reads MKV poorly).
+- Edit the CONFIGURATION section at the top of the script (OBS, REAPER, template and projects paths).
+- Run it from this repository (it finds the Lua script in `reaper/`). Test without OBS: `python sound_ref_capture.py --objet Test --video D:\clip.mp4`.
+
+Comments and log messages are in French.
 
 ## Credits
 

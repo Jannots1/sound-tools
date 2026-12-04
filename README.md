@@ -91,24 +91,25 @@ Values cannot contain `;` or `=` (the script replaces them with `,` and `-`).
 1. A start window asks for the object name (prefilled from `--object`, `OBJECT_NAME` or the file written by the Unreal snippet at the end of the script) and shows the REAPER project that will be created. Forbidden Windows file name characters are replaced. Pick what to capture: an Unreal window (the script sets up the OBS scene `SoundRef - Unreal Window` with a Window Capture source, Windows 10 capture method, fitted to the canvas) or a whole OBS scene.
 2. Records with OBS through obs-websocket v5. Stop with the always-on-top REC window, the global record/stop hotkey (**Ctrl+Alt+S** by default, works while Unreal has the focus; it also starts the recording from the start window) or in OBS itself. The previous OBS scene is restored afterwards. The global Desktop Audio is recorded.
 3. Creates `<PROJECTS_DIR>/<Object>/` (timestamp suffix if the name exists). With a template, copies it (never modified) to `<Object>.RPP`. With no template, REAPER starts a new project (its own default project template applies) and it is saved as `<Object>.RPP`.
-4. Opens REAPER with the project and `reaper/SoundRef_Import_Reference_Video.lua`, which puts the video on the video track at 0 s and saves. An empty track name means `VIDEO`; the track is created if missing.
+4. Opens REAPER with the project and `SoundRef_Import_Reference_Video.lua`, which puts the video on the video track at 0 s and saves. An empty track name means `VIDEO`; the track is created if missing.
 
 Setup:
+
+- Install with ReaPack: search for "SoundRef" (category Video). Along with the Lua script, ReaPack installs the Python files and `SoundRef_Capture.bat` in `%APPDATA%\REAPER\Scripts\sound-tools\Video\`; a ReaPack sync updates them all. Then install the OBS client for Python:
 
 ```
 pip install obsws-python
 ```
 
 - OBS 28+: **Tools > WebSocket Server Settings**, enable it, and enter the port and password in the settings window. No scene to create: the script sets up the Unreal window capture itself. Any recording format REAPER reads works (MKV and MP4 tested).
-- Settings window: `python sound_ref_capture.py --setup` (it also opens on the first run). Pick the template (optional), projects folder, `reaper.exe`, OBS WebSocket port/password, the scene used by the "whole OBS scene" choice (**Read OBS scenes** also tests the connection) and the stop hotkey. Settings are saved in `%APPDATA%\SoundRefCapture\config.json`, outside the repository, so updates keep them. The OBS password is stored there in plain text.
-- Run it from this repository (it finds the Lua script in `reaper/`): `python sound_ref_capture.py`. Without any window at start: `python sound_ref_capture.py --object Door_Metal_Heavy --no-dialog`. Test without OBS: `python sound_ref_capture.py --object Test --video D:\clip.mp4`.
-
+- Settings window: `SoundRef_Capture.bat --setup` (it also opens on the first run). Pick the template (optional), projects folder, `reaper.exe`, OBS WebSocket port/password, the scene used by the "whole OBS scene" choice (**Read OBS scenes** also tests the connection) and the stop hotkey. Settings are saved in `%APPDATA%\SoundRefCapture\config.json`, outside the repository, so updates keep them. The OBS password is stored there in plain text.
+- Run `SoundRef_Capture.bat` (or `python sound_ref_capture.py`) from the ReaPack folder above. Without any window at start: `--object Door_Metal_Heavy --no-dialog`. Test without OBS: `--object Test --video D:\clip.mp4`. From a clone of this repository, the Python script uses `reaper/SoundRef_Import_Reference_Video.lua`.
 
 ### Stream Deck
 
 Two buttons, with the built-in Stream Deck actions (no plugin needed):
 
-1. **Launch**: *System > Open*, file `sound-ref-capture\SoundRef_Capture.bat` in your clone of this repository. Opens the start window.
+1. **Launch**: *System > Open*, file `%APPDATA%\REAPER\Scripts\sound-tools\Video\SoundRef_Capture.bat` (installed by ReaPack). Opens the start window.
 2. **Record / Stop**: *System > Hotkey*, set to the record/stop hotkey (**Ctrl+Alt+S** by default). In the start window it presses **Start recording**; while recording it stops. A second press within 1 s of the start is ignored.
 
 ## Credits

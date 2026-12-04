@@ -97,8 +97,13 @@ REAPER_EXE = Path(r"C:\Program Files\REAPER (x64)\reaper.exe")
 # Project template (.RPP), never modified. None = new project with REAPER's defaults.
 REAPER_TEMPLATE: Path | None = None
 PROJECTS_DIR = Path.home() / "Documents" / "REAPER Media" / "Objects"
-# Lua ReaScript that imports the video (reaper/ folder of the sound-tools repository).
-REAPER_IMPORT_SCRIPT = Path(__file__).resolve().parent.parent / "reaper" / "SoundRef_Import_Reference_Video.lua"
+# Lua ReaScript that imports the video. Installed by ReaPack next to this script
+# (Scripts/sound-tools/Video); in a clone of the repository it is in reaper/.
+_HERE = Path(__file__).resolve().parent
+REAPER_IMPORT_SCRIPT = next(
+    (p for p in (_HERE / "SoundRef_Import_Reference_Video.lua",
+                 _HERE.parent / "reaper" / "SoundRef_Import_Reference_Video.lua") if p.is_file()),
+    _HERE / "SoundRef_Import_Reference_Video.lua")
 # Track that receives the video. Empty = "VIDEO". Created if missing.
 VIDEO_TRACK_NAME = "VIDEO"
 DEFAULT_VIDEO_TRACK_NAME = "VIDEO"

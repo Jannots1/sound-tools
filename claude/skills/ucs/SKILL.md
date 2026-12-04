@@ -120,7 +120,9 @@ Zoom recorders put `zTAKE=...zSCENE=...` junk in Description/Keywords: always re
 - Public repo rules: English everywhere; bump `@version` + `@changelog`; in `index.xml` pin older
   versions to their commit hash and point the new one at `main`; commit trailer
   `Co-Authored-By: Claude <model> <noreply@anthropic.com>`; syntax-check Lua with `luaparser`
-  (`pip install --target %TEMP%\luap luaparser`, `PYTHONPATH=%TEMP%\luap`).
+  (`pip install --target %TEMP%\luap luaparser`, `PYTHONPATH=%TEMP%\luap`) AND with
+  `python scripts/lua_string_check.py <files>` (luaparser accepts raw line breaks inside strings,
+  which REAPER refuses with "unfinished string"). Write `\n` and `\0` escapes, never raw bytes.
 
 ## Lessons learned
 - Region-matrix renders need metadata in the project, not per-render: use `$region()` wildcards.
@@ -131,3 +133,5 @@ Zoom recorders put `zTAKE=...zSCENE=...` junk in Description/Keywords: always re
 - When normalizing, never upper-case an unknown 4th part into a SourceID: recorder/mic info such as
   `ZoomF3LomGeofon` means `FIELDRECORDING` (or `FOLEY` if a FOLEY part was present) and the gear goes
   to the Microphone/RecMedium metadata.
+- Auto-Tag 1.3 shipped with a raw line break in a string ("unfinished string" at load): luaparser
+  passed it. Fixed in 1.3.1; always run `lua_string_check.py` before committing Lua.

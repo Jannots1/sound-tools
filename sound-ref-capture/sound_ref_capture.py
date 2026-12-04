@@ -2,28 +2,30 @@
 """
 sound_ref_capture.py
 ====================
-Automatise le workflow « vidéo de référence -> projet REAPER » pour un objet Unreal :
+Automates the "reference video -> REAPER project" workflow for an Unreal object:
 
-  1. Pilote OBS Studio (obs-websocket v5) : démarre l'enregistrement, l'arrête
-     à la demande (touche S / Entrée / Ctrl+C) et récupère le chemin du fichier.
-  2. Détermine le nom de l'objet travaillé dans Unreal.
-  3. Copie la template REAPER (.RPP) vers <PROJECTS_DIR>/<Objet>/<Objet>.RPP
-     (sans jamais écraser : suffixe horodaté si le nom existe déjà).
-  4. Lance REAPER avec ce projet + le ReaScript « reaper/SoundRef_Import_Reference_Video.lua »
-     qui pose la vidéo sur la piste « VIDEO » à 0 s (piste créée si absente),
-     puis enregistre le projet.
+  1. Gets the name of the object you are working on in Unreal.
+  2. Drives OBS Studio (obs-websocket v5): starts recording, stops on demand
+     (S / Enter / Esc / Ctrl+C) and gets the exact path of the recorded file.
+  3. Creates <PROJECTS_DIR>/<Object>/ (never overwrites: timestamp suffix if the
+     name exists) and, if a template is set, copies it to <Object>.RPP.
+     With no template, REAPER starts a new project (REAPER's own default
+     project template applies) and it is saved as <Object>.RPP.
+  4. Starts REAPER with reaper/SoundRef_Import_Reference_Video.lua, which puts
+     the video on the "VIDEO" track at 0 s (creates the track if missing) and
+     saves the project.
 
-Dépendances
------------
+Requirements
+------------
     Python 3.9+ (Windows)
-    pip install obsws-python          # client obs-websocket v5 (OBS 28 et plus)
+    pip install obsws-python          # obs-websocket v5 client (OBS 28 and later)
 
 Usage
 -----
-    python sound_ref_capture.py --setup             # fenêtre de configuration (permanente)
-    python sound_ref_capture.py                     # nom via OBJECT_NAME / Unreal / saisie
-    python sound_ref_capture.py --objet "Door_Metal_Heavy"
-    python sound_ref_capture.py --video "D:\\Captures\\clip.mp4" --objet Lamp   # sans OBS
+    python sound_ref_capture.py --setup             # settings window (saved permanently)
+    python sound_ref_capture.py                     # name from OBJECT_NAME / Unreal / prompt
+    python sound_ref_capture.py --object "Door_Metal_Heavy"
+    python sound_ref_capture.py --video "D:\\Captures\\clip.mp4" --object Lamp   # skip OBS
 """
 
 from __future__ import annotations
@@ -41,65 +43,72 @@ import time
 from pathlib import Path
 
 # =============================================================================
-# CONFIGURATION — valeurs PAR DÉFAUT
+# CONFIGURATION — DEFAULT values
 # -----------------------------------------------------------------------------
-# Les réglages se font dans la fenêtre de setup :
+# Use the settings window to change them:
 #     python sound_ref_capture.py --setup
-# Ils sont enregistrés dans CONFIG_FILE (ci-dessous) et remplacent ces valeurs.
-# La fenêtre s'ouvre aussi d'elle-même au premier lancement.
+# Settings are saved in CONFIG_FILE (below) and override these values.
+# The window also opens by itself on the first run.
 # =============================================================================
 
-# Fichier de configuration permanent (hors du dépôt : survit aux mises à jour).
-CONFIG_FILE = Path(os.environ.get("APPDATA", str(Path.home()))) / "SoundRefCapture" / "config.json"
+# Permanent settings file (outside the repository, so updates keep it).
+APP_DATA_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "SoundRefCapture"
+CONFIG_FILE = APP_DATA_DIR / "config.json"
+# Import request read by the Lua script. Fixed location: the Lua script finds it
+# through %APPDATA%, even when the project has no file name yet (new project).
+IMPORT_REQUEST_FILE = APP_DATA_DIR / "pending_import.txt"
 
-# --- Nom de l'objet ----------------------------------------------------------
-# Laisser vide ("") pour le déterminer automatiquement, dans cet ordre :
-#   argument --objet  >  cette variable  >  fichier écrit par Unreal  >  saisie clavier
+# --- Object name -------------------------------------------------------------
+# Leave empty ("") to resolve it automatically, in this order:
+#   --object argument  >  this variable  >  file written by Unreal  >  prompt
 OBJECT_NAME = ""
 
-# Fichier JSON écrit par Unreal (voir le snippet Unreal Python dans le README / en bas).
-# Contenu attendu : {"object_name": "Door_Metal_Heavy", "timestamp": "..."}
+# JSON file written by Unreal (see the Unreal Python snippet at the end of this file).
+# Expected content: {"object_name": "Door_Metal_Heavy", "timestamp": "..."}
 UNREAL_OBJECT_FILE = Path(os.environ.get("LOCALAPPDATA", "C:/Temp")) / "SoundRefCapture" / "current_object.json"
-# Au-delà de cet âge (heures), le fichier Unreal est jugé périmé et on demande confirmation.
+# Older than this (hours), the Unreal file is considered stale and you are asked to confirm.
 UNREAL_OBJECT_MAX_AGE_H = 12
 
 # --- OBS Studio --------------------------------------------------------------
 OBS_EXE = Path(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe")
 OBS_HOST = "localhost"
-OBS_PORT = 4455                    # OBS > Outils > Paramètres du serveur WebSocket
-OBS_PASSWORD = "CHANGE_ME"         # idem (laisser "" si l'authentification est désactivée)
-OBS_LAUNCH_IF_NEEDED = True        # lancer OBS s'il ne répond pas
-OBS_LAUNCH_TIMEOUT_S = 30          # temps max pour que le WebSocket réponde après lancement
-# Scène OBS à activer avant l'enregistrement (contenant la capture de fenêtre Unreal
-# et la source « Audio du bureau »). "" = garder la scène courante.
+OBS_PORT = 4455                    # OBS > Tools > WebSocket Server Settings
+OBS_PASSWORD = "CHANGE_ME"         # same place ("" if authentication is disabled)
+OBS_LAUNCH_IF_NEEDED = True        # start OBS if it does not answer
+OBS_LAUNCH_TIMEOUT_S = 30          # max wait for the WebSocket after starting OBS
+# OBS scene to activate before recording (Unreal window capture + Desktop Audio).
+# "" = keep the current scene.
 OBS_SCENE = "Unreal Capture"
-# Dossier d'enregistrement imposé à OBS. None = garder celui réglé dans OBS.
-OBS_RECORD_DIR: Path | None = Path(r"D:\Captures\OBS")
+# Recording folder forced on OBS. None = keep the one set in OBS.
+OBS_RECORD_DIR: Path | None = None
 
 # --- REAPER ------------------------------------------------------------------
 REAPER_EXE = Path(r"C:\Program Files\REAPER (x64)\reaper.exe")
-REAPER_TEMPLATE = Path(r"D:\Audio\Templates\SoundDesign_Object.RPP")   # jamais modifiée
-PROJECTS_DIR = Path(r"D:\Audio\Projects\Objects")
-# ReaScript Lua qui importe la vidéo (dossier reaper/ du dépôt sound-tools).
+# Project template (.RPP), never modified. None = new project with REAPER's defaults.
+REAPER_TEMPLATE: Path | None = None
+PROJECTS_DIR = Path.home() / "Documents" / "REAPER Media" / "Objects"
+# Lua ReaScript that imports the video (reaper/ folder of the sound-tools repository).
 REAPER_IMPORT_SCRIPT = Path(__file__).resolve().parent.parent / "reaper" / "SoundRef_Import_Reference_Video.lua"
+# Track that receives the video. Empty = "VIDEO". Created if missing.
 VIDEO_TRACK_NAME = "VIDEO"
-# Copier la vidéo dans <projet>/Video/ (projet autonome et archivable) plutôt que
-# de référencer le fichier dans le dossier OBS.
+DEFAULT_VIDEO_TRACK_NAME = "VIDEO"
+# Copy the video into <project>/Video/ (self-contained, archivable project) instead
+# of referencing the file in the OBS folder.
 COPY_VIDEO_TO_PROJECT = True
-# Lancer REAPER dans une instance déjà ouverte (nouvel onglet de projet) si possible.
+# Open in the REAPER instance that is already running, if any.
 REAPER_USE_EXISTING_INSTANCE = True
 
 # =============================================================================
-# FIN DE LA CONFIGURATION
+# END OF CONFIGURATION
 # =============================================================================
 
 log = logging.getLogger("SoundRef")
 
-# Réglages modifiables dans la fenêtre de setup et sauvegardés dans CONFIG_FILE.
-# Type : "path" (chemin obligatoire), "path_opt" (chemin facultatif, vide = None),
-#        "str", "int", "bool".
+# Settings edited in the settings window and saved in CONFIG_FILE.
+# Kind: "path" (required path), "path_opt" (optional path, empty = None),
+#       "str", "int", "bool".
 CONFIG_SPEC: dict[str, str] = {
-    "REAPER_TEMPLATE": "path",
+    "REAPER_TEMPLATE": "path_opt",
     "PROJECTS_DIR": "path",
     "REAPER_EXE": "path",
     "VIDEO_TRACK_NAME": "str",
@@ -115,12 +124,22 @@ CONFIG_SPEC: dict[str, str] = {
     "UNREAL_OBJECT_FILE": "path",
 }
 
+# Characters not allowed in Windows file names, and reserved names.
+_FORBIDDEN_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL",
+                   *(f"COM{i}" for i in range(1, 10)),
+                   *(f"LPT{i}" for i in range(1, 10))}
+
+
+class WorkflowError(Exception):
+    """Expected error: clear message for the user, no traceback."""
+
 
 # -----------------------------------------------------------------------------
-# Configuration persistante
+# Persistent settings
 # -----------------------------------------------------------------------------
 def current_config() -> dict:
-    """Renvoie les réglages actuels sous forme sérialisable en JSON."""
+    """Returns the current settings in a JSON-serialisable form."""
     out = {}
     for key, kind in CONFIG_SPEC.items():
         val = globals()[key]
@@ -132,7 +151,7 @@ def current_config() -> dict:
 
 
 def apply_config(data: dict) -> None:
-    """Applique un dictionnaire de réglages aux variables du module (clés inconnues ignorées)."""
+    """Applies a settings dict to the module variables (unknown keys are ignored)."""
     for key, kind in CONFIG_SPEC.items():
         if key not in data:
             continue
@@ -145,54 +164,43 @@ def apply_config(data: dict) -> None:
             elif kind == "int":
                 val = int(raw)
             elif kind == "bool":
-                val = raw if isinstance(raw, bool) else str(raw).lower() in ("1", "true", "oui", "yes")
+                val = raw if isinstance(raw, bool) else str(raw).lower() in ("1", "true", "yes")
             else:
                 val = str(raw)
         except (TypeError, ValueError):
-            log.warning("Réglage « %s » invalide dans %s : %r (valeur par défaut gardée)",
-                        key, CONFIG_FILE, raw)
+            log.warning("Invalid setting '%s' in %s: %r (default kept)", key, CONFIG_FILE, raw)
             continue
         globals()[key] = val
 
 
 def load_config() -> bool:
-    """Charge CONFIG_FILE s'il existe. Renvoie True si un fichier a été lu."""
+    """Loads CONFIG_FILE if it exists. Returns True if a file was read."""
     if not CONFIG_FILE.is_file():
         return False
     try:
         data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     except Exception as err:
-        raise WorkflowError(f"Configuration illisible ({CONFIG_FILE}) : {err}\n"
-                            f"  -> Relance avec --setup pour la réécrire.")
+        raise WorkflowError(f"Unreadable settings file ({CONFIG_FILE}): {err}\n"
+                            f"  -> Run again with --setup to rewrite it.")
     apply_config(data)
     return True
 
 
 def save_config(data: dict) -> None:
-    """Enregistre les réglages dans CONFIG_FILE et les applique."""
+    """Saves the settings to CONFIG_FILE and applies them."""
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = CONFIG_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(CONFIG_FILE)                 # écriture atomique : pas de fichier à moitié écrit
+    tmp.replace(CONFIG_FILE)                 # atomic write: never a half-written file
     apply_config(data)
-    log.info("Configuration enregistrée : %s", CONFIG_FILE)
-
-# Caractères interdits dans un nom de fichier Windows + noms réservés.
-_FORBIDDEN_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL",
-                   *(f"COM{i}" for i in range(1, 10)),
-                   *(f"LPT{i}" for i in range(1, 10))}
-
-
-class WorkflowError(Exception):
-    """Erreur « attendue » : message clair pour l'utilisateur, pas de traceback."""
+    log.info("Settings saved: %s", CONFIG_FILE)
 
 
 # -----------------------------------------------------------------------------
-# Utilitaires
+# Helpers
 # -----------------------------------------------------------------------------
 def setup_logging() -> None:
-    """Log console lisible : heure, niveau, message."""
+    """Readable console log: time, level, message."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s  %(levelname)-7s %(message)s",
@@ -201,42 +209,47 @@ def setup_logging() -> None:
 
 
 def step(num: int, title: str) -> None:
-    """Affiche un bandeau d'étape."""
+    """Prints a step banner."""
     log.info("")
     log.info("=" * 70)
-    log.info("ÉTAPE %d — %s", num, title)
+    log.info("STEP %d — %s", num, title)
     log.info("=" * 70)
+
+
+def video_track_name() -> str:
+    """Name of the video track; empty setting = DEFAULT_VIDEO_TRACK_NAME."""
+    return (VIDEO_TRACK_NAME or "").strip() or DEFAULT_VIDEO_TRACK_NAME
 
 
 def sanitize_object_name(raw: str) -> str:
-    """Rend un nom utilisable comme nom de fichier/dossier Windows.
+    """Makes a name usable as a Windows file/folder name.
 
-    - remplace les caractères interdits par « _ »,
-    - retire espaces et points en fin de nom (refusés par Windows),
-    - évite les noms réservés (CON, NUL, COM1…),
-    - lève WorkflowError si le résultat est vide.
+    - replaces forbidden characters with "_",
+    - strips trailing spaces and dots (refused by Windows),
+    - avoids reserved names (CON, NUL, COM1…),
+    - raises WorkflowError if nothing usable is left.
     """
     name = (raw or "").strip()
     if not name:
-        raise WorkflowError("Le nom de l'objet est vide.")
+        raise WorkflowError("The object name is empty.")
 
     cleaned = _FORBIDDEN_CHARS.sub("_", name)
-    cleaned = re.sub(r"\s+", "_", cleaned)          # pas d'espaces : plus sûr pour les outils
+    cleaned = re.sub(r"\s+", "_", cleaned)          # no spaces: safer for other tools
     cleaned = re.sub(r"_+", "_", cleaned).rstrip(" ._")
     if not cleaned:
-        raise WorkflowError(f"Le nom d'objet « {raw} » ne contient aucun caractère utilisable.")
+        raise WorkflowError(f"The object name '{raw}' has no usable characters.")
     if cleaned.split(".")[0].upper() in _RESERVED_NAMES:
         cleaned = f"_{cleaned}"
-    if len(cleaned) > 120:                            # marge pour MAX_PATH
+    if len(cleaned) > 120:                            # margin for MAX_PATH
         cleaned = cleaned[:120].rstrip(" ._")
 
     if cleaned != name:
-        log.warning("Nom d'objet nettoyé : « %s » -> « %s »", name, cleaned)
+        log.warning("Object name cleaned: '%s' -> '%s'", name, cleaned)
     return cleaned
 
 
 def wait_for_file_ready(path: Path, timeout_s: float = 30.0) -> None:
-    """Attend que le fichier existe et que sa taille soit stable (OBS a fini d'écrire)."""
+    """Waits until the file exists and its size is stable (OBS has finished writing)."""
     deadline = time.monotonic() + timeout_s
     last_size = -1
     stable_count = 0
@@ -245,32 +258,32 @@ def wait_for_file_ready(path: Path, timeout_s: float = 30.0) -> None:
             size = path.stat().st_size
             if size > 0 and size == last_size:
                 stable_count += 1
-                if stable_count >= 3:          # ~1,5 s sans changement
+                if stable_count >= 3:          # ~1.5 s without change
                     return
             else:
                 stable_count = 0
             last_size = size
         time.sleep(0.5)
     if not path.is_file():
-        raise WorkflowError(f"Fichier vidéo introuvable après l'arrêt d'OBS : {path}")
+        raise WorkflowError(f"Video file not found after stopping OBS: {path}")
     if path.stat().st_size == 0:
-        raise WorkflowError(f"Le fichier vidéo est vide : {path}")
-    log.warning("La taille du fichier bouge encore après %.0f s, on continue quand même.", timeout_s)
+        raise WorkflowError(f"The video file is empty: {path}")
+    log.warning("File size still changing after %.0f s, carrying on anyway.", timeout_s)
 
 
 # -----------------------------------------------------------------------------
-# Étape 1 — OBS
+# OBS
 # -----------------------------------------------------------------------------
 def _import_obsws():
     try:
         import obsws_python as obs  # type: ignore
         return obs
     except ImportError:
-        raise WorkflowError("Le module « obsws-python » est absent. Installe-le : pip install obsws-python")
+        raise WorkflowError("The 'obsws-python' module is missing. Install it: pip install obsws-python")
 
 
 def _obs_is_running() -> bool:
-    """Vérifie via tasklist si obs64.exe tourne déjà."""
+    """Checks with tasklist whether obs64.exe is running."""
     try:
         out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq obs64.exe", "/NH"],
                              capture_output=True, text=True, timeout=10).stdout
@@ -280,11 +293,11 @@ def _obs_is_running() -> bool:
 
 
 def connect_obs():
-    """Se connecte au WebSocket d'OBS, en lançant OBS si nécessaire."""
+    """Connects to the OBS WebSocket, starting OBS if needed."""
     obs = _import_obsws()
 
     def try_connect():
-        # obsws-python lève une exception si la connexion ou l'auth échoue.
+        # obsws-python raises if the connection or authentication fails.
         return obs.ReqClient(host=OBS_HOST, port=OBS_PORT, password=OBS_PASSWORD, timeout=5)
 
     try:
@@ -292,17 +305,17 @@ def connect_obs():
     except Exception as first_err:
         if _obs_is_running():
             raise WorkflowError(
-                f"OBS tourne mais le WebSocket refuse la connexion ({first_err}).\n"
-                f"  -> Vérifie OBS > Outils > Paramètres du serveur WebSocket : activé, "
-                f"port {OBS_PORT}, mot de passe identique à OBS_PASSWORD."
+                f"OBS is running but the WebSocket refuses the connection ({first_err}).\n"
+                f"  -> Check OBS > Tools > WebSocket Server Settings: enabled, "
+                f"port {OBS_PORT}, same password as in the settings (--setup)."
             )
         if not OBS_LAUNCH_IF_NEEDED:
-            raise WorkflowError("OBS n'est pas lancé (et OBS_LAUNCH_IF_NEEDED = False).")
+            raise WorkflowError("OBS is not running (and starting it automatically is off).")
         if not OBS_EXE.is_file():
-            raise WorkflowError(f"OBS n'est pas lancé et OBS_EXE est introuvable : {OBS_EXE}")
+            raise WorkflowError(f"OBS is not running and obs64.exe was not found: {OBS_EXE}")
 
-        log.info("OBS n'est pas lancé : démarrage de %s", OBS_EXE)
-        # OBS doit être lancé depuis son dossier bin (sinon erreur « locale introuvable »).
+        log.info("OBS is not running: starting %s", OBS_EXE)
+        # OBS must be started from its bin folder (otherwise "failed to find locale").
         subprocess.Popen([str(OBS_EXE), "--disable-shutdown-check"], cwd=str(OBS_EXE.parent))
 
         deadline = time.monotonic() + OBS_LAUNCH_TIMEOUT_S
@@ -313,23 +326,23 @@ def connect_obs():
                 client = try_connect()
                 break
             except Exception:
-                log.info("  … attente du WebSocket OBS")
+                log.info("  … waiting for the OBS WebSocket")
         if client is None:
             raise WorkflowError(
-                f"Impossible de joindre le WebSocket OBS sur {OBS_HOST}:{OBS_PORT} "
-                f"après {OBS_LAUNCH_TIMEOUT_S} s. Le serveur WebSocket est-il activé ?"
+                f"Cannot reach the OBS WebSocket on {OBS_HOST}:{OBS_PORT} "
+                f"after {OBS_LAUNCH_TIMEOUT_S} s. Is the WebSocket server enabled?"
             )
 
     version = client.get_version()
-    log.info("Connecté à OBS %s (obs-websocket %s)", version.obs_version, version.obs_web_socket_version)
+    log.info("Connected to OBS %s (obs-websocket %s)", version.obs_version, version.obs_web_socket_version)
     return client
 
 
 def _wait_stop_key() -> None:
-    """Bloque jusqu'à S / Entrée / Échap (ou Ctrl+C) en affichant la durée écoulée."""
-    import msvcrt  # Windows uniquement
+    """Blocks until S / Enter / Esc (or Ctrl+C), showing the elapsed time."""
+    import msvcrt  # Windows only
     start = time.monotonic()
-    log.info(">>> ENREGISTREMENT EN COURS — appuie sur [S], [Entrée] ou [Échap] pour arrêter <<<")
+    log.info(">>> RECORDING — press [S], [Enter] or [Esc] to stop <<<")
     try:
         while True:
             if msvcrt.kbhit():
@@ -346,38 +359,37 @@ def _wait_stop_key() -> None:
 
 
 def record_with_obs() -> Path:
-    """Démarre l'enregistrement OBS, attend l'ordre d'arrêt, renvoie le chemin du fichier."""
+    """Starts the OBS recording, waits for the stop key, returns the file path."""
     client = connect_obs()
     try:
         status = client.get_record_status()
         if status.output_active:
-            raise WorkflowError("OBS enregistre déjà. Arrête l'enregistrement en cours puis relance.")
+            raise WorkflowError("OBS is already recording. Stop that recording, then run again.")
 
         if OBS_SCENE:
             scenes = [s["sceneName"] for s in client.get_scene_list().scenes]
             if OBS_SCENE not in scenes:
-                raise WorkflowError(f"Scène OBS « {OBS_SCENE} » introuvable. Scènes disponibles : {scenes}")
+                raise WorkflowError(f"OBS scene '{OBS_SCENE}' not found. Available scenes: {scenes}")
             client.set_current_program_scene(OBS_SCENE)
-            log.info("Scène OBS active : %s", OBS_SCENE)
+            log.info("Active OBS scene: %s", OBS_SCENE)
 
         if OBS_RECORD_DIR is not None:
             OBS_RECORD_DIR.mkdir(parents=True, exist_ok=True)
             try:
-                # SetRecordDirectory : obs-websocket 5.3+ (OBS 30+) et obsws-python récent.
+                # SetRecordDirectory: obs-websocket 5.3+ (OBS 30+) and a recent obsws-python.
                 client.set_record_directory(str(OBS_RECORD_DIR))
-                log.info("Dossier d'enregistrement OBS : %s", OBS_RECORD_DIR)
+                log.info("OBS recording folder: %s", OBS_RECORD_DIR)
             except Exception as err:
-                log.warning("Impossible d'imposer le dossier d'enregistrement (%s) : "
-                            "on garde celui réglé dans OBS.", err)
+                log.warning("Cannot set the recording folder (%s): keeping the one set in OBS.", err)
 
         client.start_record()
-        log.info("Enregistrement OBS démarré.")
+        log.info("OBS recording started.")
         _wait_stop_key()
 
-        log.info("Arrêt de l'enregistrement…")
+        log.info("Stopping the recording…")
         resp = client.stop_record()
-        video = Path(resp.output_path)      # StopRecord renvoie le chemin exact du fichier
-        log.info("Fichier produit par OBS : %s", video)
+        video = Path(resp.output_path)      # StopRecord returns the exact file path
+        log.info("File recorded by OBS: %s", video)
     finally:
         try:
             client.disconnect()
@@ -386,57 +398,56 @@ def record_with_obs() -> Path:
 
     wait_for_file_ready(video)
     if video.suffix.lower() == ".mkv":
-        log.warning("Vidéo en .mkv : REAPER la lit moins bien que le .mp4/.mov. "
-                    "Conseil : OBS > Sortie > Format = MP4 fragmenté (ou activer le remux auto).")
+        log.warning("The video is .mkv: REAPER reads .mp4/.mov better. "
+                    "Tip: OBS > Output > Recording Format = Fragmented MP4 (or enable auto remux).")
     return video
 
 
 # -----------------------------------------------------------------------------
-# Étape 2 — Nom de l'objet
+# Object name
 # -----------------------------------------------------------------------------
 def _read_unreal_object_file() -> str | None:
-    """Lit le nom écrit par Unreal. Renvoie None si absent/illisible."""
+    """Reads the name written by Unreal. Returns None if missing or unreadable."""
     if not UNREAL_OBJECT_FILE.is_file():
         return None
     try:
         data = json.loads(UNREAL_OBJECT_FILE.read_text(encoding="utf-8"))
         name = str(data.get("object_name", "")).strip()
     except Exception as err:
-        log.warning("Fichier Unreal illisible (%s) : %s", UNREAL_OBJECT_FILE, err)
+        log.warning("Unreadable Unreal file (%s): %s", UNREAL_OBJECT_FILE, err)
         return None
     if not name:
         return None
 
     age_h = (time.time() - UNREAL_OBJECT_FILE.stat().st_mtime) / 3600
     if age_h > UNREAL_OBJECT_MAX_AGE_H:
-        answer = input(f"Le nom fourni par Unreal (« {name} ») date de {age_h:.0f} h. "
-                       f"L'utiliser ? [o/N] ").strip().lower()
-        if answer not in ("o", "oui", "y", "yes"):
+        answer = input(f"The name from Unreal ('{name}') is {age_h:.0f} h old. Use it? [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
             return None
     return name
 
 
 def resolve_object_name(cli_name: str | None) -> str:
-    """Choisit le nom selon la priorité : CLI > OBJECT_NAME > Unreal > saisie."""
+    """Picks the name by priority: CLI > OBJECT_NAME > Unreal > prompt."""
     if cli_name:
-        source, raw = "argument --objet", cli_name
+        source, raw = "--object argument", cli_name
     elif OBJECT_NAME.strip():
-        source, raw = "variable OBJECT_NAME", OBJECT_NAME
+        source, raw = "OBJECT_NAME variable", OBJECT_NAME
     else:
         raw = _read_unreal_object_file()
-        source = f"fichier Unreal ({UNREAL_OBJECT_FILE})"
+        source = f"Unreal file ({UNREAL_OBJECT_FILE})"
         if not raw:
-            source = "saisie clavier"
-            raw = input("Nom de l'objet travaillé dans Unreal : ")
-    log.info("Nom de l'objet (%s) : %s", source, raw)
+            source = "prompt"
+            raw = input("Name of the object you are working on in Unreal: ")
+    log.info("Object name (%s): %s", source, raw)
     return sanitize_object_name(raw)
 
 
 # -----------------------------------------------------------------------------
-# Étape 3 — Projet REAPER (copie de la template)
+# REAPER project
 # -----------------------------------------------------------------------------
 def find_reaper() -> Path:
-    """Trouve reaper.exe : constante, puis emplacements usuels, puis PATH."""
+    """Finds reaper.exe: setting, then usual locations, then PATH."""
     candidates = [
         REAPER_EXE,
         Path(r"C:\Program Files\REAPER (x64)\reaper.exe"),
@@ -448,16 +459,22 @@ def find_reaper() -> Path:
     for c in candidates:
         if c.is_file():
             return c
-    raise WorkflowError(f"REAPER introuvable. Corrige REAPER_EXE (actuel : {REAPER_EXE}).")
+    raise WorkflowError(f"REAPER not found. Fix reaper.exe in the settings (--setup). Current: {REAPER_EXE}")
 
 
-def create_project(object_name: str) -> Path:
-    """Copie la template vers un dossier projet unique et renvoie le chemin du .RPP."""
-    if not REAPER_TEMPLATE.is_file():
-        raise WorkflowError(f"Template REAPER introuvable : {REAPER_TEMPLATE}")
+def create_project(object_name: str) -> tuple[Path, bool]:
+    """Creates a unique project folder and returns (path of the .RPP, is_new_project).
+
+    With a template: the template is copied to <Object>.RPP (the original is never modified).
+    Without a template: no .RPP is written here; REAPER starts a new project and the
+    Lua script saves it under this path.
+    """
+    if REAPER_TEMPLATE is not None and not REAPER_TEMPLATE.is_file():
+        raise WorkflowError(f"REAPER template not found: {REAPER_TEMPLATE}\n"
+                            f"  -> Fix it with --setup, or clear the field to start from a new project.")
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Nom unique : Objet, sinon Objet_AAAAMMJJ_HHMMSS (et _2, _3… en dernier recours).
+    # Unique name: Object, else Object_YYYYMMDD_HHMMSS (then _2, _3… as a last resort).
     base = object_name
     project_name = base
     if (PROJECTS_DIR / project_name).exists():
@@ -466,123 +483,133 @@ def create_project(object_name: str) -> Path:
         while (PROJECTS_DIR / project_name).exists():
             project_name = f"{base}_{dt.datetime.now():%Y%m%d_%H%M%S}_{n}"
             n += 1
-        log.warning("Un projet « %s » existe déjà : nouveau nom « %s »", base, project_name)
+        log.warning("A project '%s' already exists: new name '%s'", base, project_name)
 
     project_dir = PROJECTS_DIR / project_name
-    project_dir.mkdir(parents=True)          # échoue si existe : pas d'écrasement possible
+    project_dir.mkdir(parents=True)          # fails if it exists: nothing can be overwritten
     rpp = project_dir / f"{project_name}.RPP"
-    shutil.copy2(REAPER_TEMPLATE, rpp)       # la template d'origine n'est jamais touchée
-    log.info("Projet créé à partir de la template : %s", rpp)
-    return rpp
+
+    if REAPER_TEMPLATE is None:
+        log.info("No template set: REAPER will start a new project, saved as %s", rpp)
+        return rpp, True
+
+    shutil.copy2(REAPER_TEMPLATE, rpp)
+    log.info("Project created from the template: %s", rpp)
+    return rpp, False
 
 
 def prepare_video(video: Path, rpp: Path) -> Path:
-    """Copie (optionnelle) de la vidéo dans le dossier du projet."""
+    """Optionally copies the video into the project folder."""
     if not video.is_file():
-        raise WorkflowError(f"Fichier vidéo absent : {video}")
+        raise WorkflowError(f"Video file missing: {video}")
     if not COPY_VIDEO_TO_PROJECT:
         return video
     dest_dir = rpp.parent / "Video"
     dest_dir.mkdir(exist_ok=True)
     dest = dest_dir / f"{rpp.stem}_REF{video.suffix.lower()}"
     shutil.copy2(video, dest)
-    log.info("Vidéo copiée dans le projet : %s", dest)
+    log.info("Video copied into the project: %s", dest)
     return dest
 
 
 # -----------------------------------------------------------------------------
-# Étape 4 — Lancement de REAPER + import de la vidéo sur la piste VIDEO
+# REAPER launch + import on the VIDEO track
 # -----------------------------------------------------------------------------
-def write_import_request(rpp: Path, video: Path) -> Path:
-    """Écrit le fichier de consigne lu par le ReaScript (à côté du .RPP)."""
-    req = rpp.with_suffix(".import.txt")
-    req.write_text(
+def write_import_request(rpp: Path, video: Path, new_project: bool) -> Path:
+    """Writes the import request read by the Lua script (fixed path under %APPDATA%)."""
+    IMPORT_REQUEST_FILE.parent.mkdir(parents=True, exist_ok=True)
+    IMPORT_REQUEST_FILE.write_text(
+        f"PROJECT={rpp}\n"
+        f"NEW_PROJECT={1 if new_project else 0}\n"
         f"VIDEO={video}\n"
-        f"TRACK={VIDEO_TRACK_NAME}\n"
-        f"POSITION=0\n",
+        f"TRACK={video_track_name()}\n"
+        f"POSITION=0\n"
+        f"CREATED={int(time.time())}\n",
         encoding="utf-8",
     )
-    log.info("Consigne d'import écrite : %s", req)
-    return req
+    log.info("Import request written: %s", IMPORT_REQUEST_FILE)
+    return IMPORT_REQUEST_FILE
 
 
-def launch_reaper(rpp: Path) -> None:
-    """Lance REAPER : ouvre le projet puis exécute le ReaScript d'import.
+def launch_reaper(rpp: Path, new_project: bool) -> None:
+    """Starts REAPER: opens the project (or a new one), then runs the import script.
 
-    REAPER traite ses arguments dans l'ordre : le .RPP est chargé, puis le .lua
-    est exécuté dans ce projet. Le script enregistre le projet à la fin.
+    REAPER handles its arguments in order: the project is loaded (or -new creates
+    one), then the .lua runs in it. The script saves the project at the end.
     """
     reaper = find_reaper()
     if not REAPER_IMPORT_SCRIPT.is_file():
-        raise WorkflowError(f"ReaScript d'import introuvable : {REAPER_IMPORT_SCRIPT}")
+        raise WorkflowError(f"Import ReaScript not found: {REAPER_IMPORT_SCRIPT}")
 
     cmd = [str(reaper)]
     if REAPER_USE_EXISTING_INSTANCE:
-        cmd.append("-nonewinst")             # réutilise une instance ouverte s'il y en a une
-    cmd += [str(rpp), str(REAPER_IMPORT_SCRIPT)]
-    log.info("Lancement de REAPER : %s", " ".join(f'"{c}"' for c in cmd))
+        cmd.append("-nonewinst")             # reuse a running instance if there is one
+    cmd += ["-new"] if new_project else [str(rpp)]
+    cmd.append(str(REAPER_IMPORT_SCRIPT))
+    log.info("Starting REAPER: %s", " ".join(f'"{c}"' for c in cmd))
     subprocess.Popen(cmd, cwd=str(reaper.parent))
-    log.info("REAPER lancé. Le script Lua va poser la vidéo sur « %s » à 0 s et enregistrer.",
-             VIDEO_TRACK_NAME)
+    log.info("REAPER started. The Lua script will put the video on '%s' at 0 s and save.",
+             video_track_name())
 
 
 # -----------------------------------------------------------------------------
-# Programme principal
+# Main
 # -----------------------------------------------------------------------------
 def main() -> int:
     setup_logging()
-    parser = argparse.ArgumentParser(description="Capture OBS -> projet REAPER pour un objet Unreal.")
-    parser.add_argument("--objet", help="Nom de l'objet (prioritaire sur tout le reste).")
-    parser.add_argument("--video", help="Vidéo existante : saute la capture OBS.")
+    parser = argparse.ArgumentParser(description="OBS capture -> REAPER project for an Unreal object.")
+    parser.add_argument("--object", "--objet", dest="object",
+                        help="Object name (overrides everything else).")
+    parser.add_argument("--video", help="Existing video: skips the OBS capture.")
     parser.add_argument("--setup", action="store_true",
-                        help="Ouvre la fenêtre de configuration (template, dossiers, OBS…) puis quitte.")
+                        help="Opens the settings window (template, folders, OBS…) and exits.")
     args = parser.parse_args()
 
     try:
-        # --- Configuration : fenêtre de setup sur demande ou au premier lancement ---
+        # --- Settings: window on request or on the first run ---
         has_config = load_config()
         if args.setup or not has_config:
             if not has_config:
-                log.info("Aucune configuration trouvée (%s) : ouverture de la fenêtre de setup.", CONFIG_FILE)
-            import setup_gui  # même dossier que ce script
+                log.info("No settings found (%s): opening the settings window.", CONFIG_FILE)
+            import setup_gui  # same folder as this script
             saved = setup_gui.run(sys.modules[__name__])
             if args.setup:
                 return 0 if saved else 1
             if not saved:
-                raise WorkflowError("Configuration annulée : rien n'a été lancé.")
-        log.info("Configuration : %s", CONFIG_FILE)
+                raise WorkflowError("Settings cancelled: nothing was started.")
+        log.info("Settings: %s", CONFIG_FILE)
 
-        # Le nom est demandé AVANT la capture : une faute de frappe ne fait pas perdre la prise.
-        step(1, "Identification de l'objet")
-        object_name = resolve_object_name(args.objet)
+        # The name comes BEFORE the capture: a typo does not cost you the take.
+        step(1, "Object name")
+        object_name = resolve_object_name(args.object)
 
-        step(2, "Capture vidéo + audio avec OBS")
+        step(2, "Video + audio capture with OBS")
         if args.video:
             video = Path(args.video)
             if not video.is_file():
-                raise WorkflowError(f"Fichier vidéo absent : {video}")
-            log.info("Capture OBS sautée, vidéo fournie : %s", video)
+                raise WorkflowError(f"Video file missing: {video}")
+            log.info("OBS capture skipped, video given: %s", video)
         else:
             video = record_with_obs()
 
-        step(3, "Création du projet REAPER depuis la template")
-        rpp = create_project(object_name)
+        step(3, "REAPER project")
+        rpp, new_project = create_project(object_name)
         video_in_project = prepare_video(video, rpp)
 
-        step(4, f"Ouverture de REAPER et import sur la piste « {VIDEO_TRACK_NAME} »")
-        write_import_request(rpp, video_in_project)
-        launch_reaper(rpp)
+        step(4, f"Open REAPER and import on the '{video_track_name()}' track")
+        write_import_request(rpp, video_in_project, new_project)
+        launch_reaper(rpp, new_project)
 
         log.info("")
-        log.info("Terminé ✔  Projet : %s", rpp)
+        log.info("Done ✔  Project: %s", rpp)
         return 0
 
     except WorkflowError as err:
         log.error("%s", err)
     except KeyboardInterrupt:
-        log.error("Interrompu par l'utilisateur.")
+        log.error("Interrupted by the user.")
     except Exception:
-        log.exception("Erreur inattendue :")
+        log.exception("Unexpected error:")
     return 1
 
 
@@ -591,8 +618,8 @@ if __name__ == "__main__":
 
 
 # =============================================================================
-# SNIPPET UNREAL (optionnel) — à exécuter dans l'éditeur (Output Log > Python,
-# ou bouton Editor Utility) pour publier le nom de l'objet courant :
+# UNREAL SNIPPET (optional) — run it in the editor (Output Log > Python, or an
+# Editor Utility button) to publish the name of the current object:
 #
 #   import unreal, json, os, datetime
 #   actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem).get_selected_level_actors()
@@ -602,5 +629,5 @@ if __name__ == "__main__":
 #   os.makedirs(os.path.dirname(path), exist_ok=True)
 #   with open(path, "w", encoding="utf-8") as f:
 #       json.dump({"object_name": name, "timestamp": datetime.datetime.now().isoformat()}, f)
-#   unreal.log(f"[SoundRefCapture] objet courant : {name}")
+#   unreal.log(f"[SoundRefCapture] current object: {name}")
 # =============================================================================

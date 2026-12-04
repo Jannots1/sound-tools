@@ -11,7 +11,7 @@ Tools for recording, naming and tagging sounds with the **Universal Category Sys
 | `reaper/` | `UCS_AutoTag_Claude.lua` | ReaImGui window: reads each region's track names (your sound description), asks Claude Code (`claude -p`, Claude subscription, no API key) for CatID, FX Name, Description and Keywords, lets you review/edit, then writes the region tags. Ships with `UCS_v8.2.1_CatIDs.tsv`. |
 | `reaper/` | `SoundRef_Import_Reference_Video.lua` | Puts a reference video on the `VIDEO` track at 0 s (creates the track if missing) and saves the project. Driven by `sound_ref_capture.py`, or run by hand (asks for the file). |
 | `sound-ref-capture/` | `setup_gui.py` | Settings window for `sound_ref_capture.py` (`--setup`): template, projects folder, executables, OBS connection and scene. |
-| `sound-ref-capture/` | `sound_ref_capture.py` | Python: records the Unreal window with OBS (obs-websocket), copies the REAPER sound design template to a new project named after the object, then opens it in REAPER with the video imported. See [Reference video capture](#reference-video-capture-obs--reaper). |
+| `sound-ref-capture/` | `sound_ref_capture.py` | Python: records the Unreal window with OBS (obs-websocket), creates a REAPER project named after the object (from your template, or a new project), then opens it in REAPER with the video imported. See [Reference video capture](#reference-video-capture-obs--reaper). |
 | `claude/agents/` | `ucs-librarian.md` | Claude Code agent: a UCS librarian with the house style (FX Name rules, descriptions, keywords, library examples). Used by the Auto-Tag script, and usable in any Claude Code session. |
 | `claude/skills/ucs/` | `SKILL.md`, `scripts/` | Claude Code skill `/ucs`: the full UCS librarian (house style, library audit/sort, renaming rules, Soundminer remerge by RecID, REAPER workflow). Copy the folder to `%USERPROFILE%\.claude\skills\ucs`. |
 | `ucs/` | `UCS_Tagging_Template.csv` | CSV template to fill in (`;` separator). |
@@ -86,10 +86,10 @@ Values cannot contain `;` or `=` (the script replaces them with `,` and `-`).
 
 `sound-ref-capture/sound_ref_capture.py` automates starting the sound of a new Unreal object from its reference video:
 
-1. Gets the object name: `--objet` argument, `OBJECT_NAME` variable, a JSON file written by an Unreal Python snippet (at the end of the script), or keyboard input. Forbidden Windows file name characters are replaced.
+1. Gets the object name: `--object` argument, `OBJECT_NAME` variable, a JSON file written by an Unreal Python snippet (at the end of the script), or keyboard input. Forbidden Windows file name characters are replaced.
 2. Records with OBS through obs-websocket v5; press **S**, **Enter** or **Esc** to stop. The file path comes from OBS.
-3. Copies the template `.RPP` (never modified) to `<PROJECTS_DIR>/<Object>/<Object>.RPP`, with a timestamp suffix if the name exists.
-4. Opens REAPER with the project and `reaper/SoundRef_Import_Reference_Video.lua`, which puts the video on the `VIDEO` track at 0 s and saves.
+3. Creates `<PROJECTS_DIR>/<Object>/` (timestamp suffix if the name exists). With a template, copies it (never modified) to `<Object>.RPP`. With no template, REAPER starts a new project (its own default project template applies) and it is saved as `<Object>.RPP`.
+4. Opens REAPER with the project and `reaper/SoundRef_Import_Reference_Video.lua`, which puts the video on the video track at 0 s and saves. An empty track name means `VIDEO`; the track is created if missing.
 
 Setup:
 
@@ -98,10 +98,9 @@ pip install obsws-python
 ```
 
 - OBS 28+: **Tools > WebSocket Server Settings**, enable it, copy the port and password into the script. Create a scene (default `Unreal Capture`) with the Unreal window capture and Desktop Audio. Output format: fragmented MP4 (REAPER reads MKV poorly).
-- Settings window: `python sound_ref_capture.py --setup` (it also opens on the first run). Pick the template, projects folder, `reaper.exe`, OBS WebSocket port/password and scene (**Read OBS scenes** also tests the connection). Settings are saved in `%APPDATA%\SoundRefCapture\config.json`, outside the repository, so updates keep them. The OBS password is stored there in plain text.
-- Run it from this repository (it finds the Lua script in `reaper/`): `python sound_ref_capture.py --objet Door_Metal_Heavy`. Test without OBS: `python sound_ref_capture.py --objet Test --video D:\clip.mp4`.
+- Settings window: `python sound_ref_capture.py --setup` (it also opens on the first run). Pick the template (optional), projects folder, `reaper.exe`, OBS WebSocket port/password and scene (**Read OBS scenes** also tests the connection). Settings are saved in `%APPDATA%\SoundRefCapture\config.json`, outside the repository, so updates keep them. The OBS password is stored there in plain text.
+- Run it from this repository (it finds the Lua script in `reaper/`): `python sound_ref_capture.py --object Door_Metal_Heavy`. Test without OBS: `python sound_ref_capture.py --object Test --video D:\clip.mp4`.
 
-Comments and log messages are in French.
 
 ## Credits
 

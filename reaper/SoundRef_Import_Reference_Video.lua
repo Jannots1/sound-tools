@@ -1,36 +1,49 @@
 -- @description SoundRef: import reference video on VIDEO track
 -- @author Jannots1
--- @version 1.0
--- @changelog Première version
+-- @version 1.1
+-- @changelog
+--   1.1: New project support (saves it under the requested name). Empty track name = VIDEO.
+--        Import request moved to %APPDATA%\SoundRefCapture\pending_import.txt. English text.
+--   1.0: Initial release.
 -- @about
---   Pose une vidéo de référence sur la piste « VIDEO » du projet actif, à 0 s,
---   puis enregistre le projet. Piste créée (en haut) si elle n'existe pas.
+--   Puts a reference video on the "VIDEO" track of the active project, at 0 s,
+--   then saves the project. The track is created at the top if it does not exist.
 --
---   Mode automatique (lancé par sound_ref_capture.py) : lit le fichier de
---   consigne « <projet>.import.txt » placé à côté du .RPP :
+--   Automatic mode (started by sound_ref_capture.py): reads the import request
+--   %APPDATA%\SoundRefCapture\pending_import.txt:
+--       PROJECT=D:\...\Object\Object.RPP
+--       NEW_PROJECT=0|1      (1 = untitled new project, saved as PROJECT)
 --       VIDEO=D:\...\clip.mp4
 --       TRACK=VIDEO
 --       POSITION=0
---   Le fichier est supprimé une fois l'import réussi (pas de double import).
+--       CREATED=<unix time>
+--   The request is deleted once used. Requests older than 5 minutes are ignored.
 --
---   Mode manuel (lancé depuis la liste d'actions, sans consigne) : demande la
---   vidéo à importer via une boîte de dialogue.
---   Aucune extension requise (API REAPER de base).
+--   Manual mode (run from the action list, no request): asks for the video file.
+--   No extension required (core REAPER API).
 
 local DEFAULT_TRACK = "VIDEO"
-local WAIT_PROJECT_S = 5.0   -- temps max d'attente du chargement du projet
+local WAIT_PROJECT_S = 10.0     -- max wait for the project to be loaded
+local REQUEST_MAX_AGE_S = 300   -- older requests are ignored (left over from a failed run)
 
 local function log(msg)
-  reaper.ShowConsoleMsg("[Import vidéo] " .. tostring(msg) .. "\n")
+  reaper.ShowConsoleMsg("[Import video] " .. tostring(msg) .. "\n")
 end
 
--- Lit le fichier de consigne key=value. Renvoie une table ou nil.
+local function request_path()
+  local appdata = os.getenv("APPDATA")
+  if not appdata or appdata == "" then return nil end
+  return appdata .. "\\SoundRefCapture\\pending_import.txt"
+end
+
+-- Reads the key=value request file. Returns a table or nil.
 local function read_request(path)
+  if not path then return nil end
   local f = io.open(path, "r")
   if not f then return nil end
   local req = {}
   for line in f:lines() do
-    line = line:gsub("^\239\187\191", "")            -- retire un éventuel BOM UTF-8
+    line = line:gsub("^\239\187\191", "")            -- strip a UTF-8 BOM
     local k, v = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
     if k then req[k:upper()] = v end
   end
@@ -38,7 +51,12 @@ local function read_request(path)
   return req
 end
 
--- Cherche une piste par nom (insensible à la casse). Renvoie la piste ou nil.
+-- Normalises a path for comparison (case, slashes).
+local function norm(p)
+  return ((p or ""):gsub("/", "\\"):lower())
+end
+
+-- Finds a track by name (case-insensitive). Returns the track or nil.
 local function find_track(proj, name)
   local wanted = name:upper()
   for i = 0, reaper.CountTracks(proj) - 1 do
@@ -49,22 +67,22 @@ local function find_track(proj, name)
   return nil
 end
 
--- Crée la piste en première position (la piste vidéo est en haut par convention REAPER).
+-- Creates the track at the top (REAPER convention for the video track).
 local function create_track(proj, name)
   reaper.InsertTrackAtIndex(0, true)
   local tr = reaper.GetTrack(proj, 0)
   reaper.GetSetMediaTrackInfo_String(tr, "P_NAME", name, true)
-  log("Piste « " .. name .. " » absente de la template : créée en haut du projet.")
+  log("Track '" .. name .. "' not found: created at the top of the project.")
   return tr
 end
 
--- Insère le média sur la piste à la position donnée. Renvoie l'item ou nil, erreur.
+-- Inserts the media on the track at the given position. Returns the item, or nil and an error.
 local function insert_media(track, path, pos)
   local src = reaper.PCM_Source_CreateFromFile(path)
-  if not src then return nil, "REAPER ne sait pas lire ce fichier : " .. path end
+  if not src then return nil, "REAPER cannot read this file: " .. path end
   local len = reaper.GetMediaSourceLength(src)
   if not len or len <= 0 then
-    return nil, "Durée nulle ou illisible (codec non supporté ? préférer MP4/H.264) : " .. path
+    return nil, "Zero or unreadable length (unsupported codec? prefer MP4/H.264): " .. path
   end
 
   local item = reaper.AddMediaItemToTrack(track)
@@ -78,26 +96,24 @@ local function insert_media(track, path, pos)
   return item
 end
 
-local function run(proj, projfn)
-  -- Consigne : même chemin que le .RPP, extension .import.txt
-  local req_path = projfn:gsub("%.[Rr][Pp][Pp]$", "") .. ".import.txt"
-  local req = read_request(req_path)
+-- Imports the video and saves. req = request table, or nil in manual mode.
+local function run(proj, projfn, req, req_file)
   local video, track_name, pos
 
-  if req and req.VIDEO and req.VIDEO ~= "" then
+  if req then
     video = req.VIDEO
-    track_name = (req.TRACK and req.TRACK ~= "") and req.TRACK or DEFAULT_TRACK
+    track_name = req.TRACK
     pos = tonumber(req.POSITION) or 0
-    log("Consigne trouvée : " .. req_path)
+    log("Import request: " .. req_file)
   else
-    -- Mode manuel
-    local ok, f = reaper.GetUserFileNameForRead("", "Vidéo de référence à importer", "mp4")
+    local ok, f = reaper.GetUserFileNameForRead("", "Reference video to import", "mp4")
     if not ok or f == "" then return end
-    video, track_name, pos = f, DEFAULT_TRACK, 0
+    video, pos = f, 0
   end
+  if not track_name or track_name == "" then track_name = DEFAULT_TRACK end
 
   if not reaper.file_exists(video) then
-    reaper.MB("Fichier vidéo introuvable :\n" .. video, "Import vidéo", 0)
+    reaper.MB("Video file not found:\n" .. video, "Import video", 0)
     return
   end
 
@@ -110,34 +126,62 @@ local function run(proj, projfn)
   reaper.PreventUIRefresh(-1)
   reaper.TrackList_AdjustWindows(false)
   reaper.UpdateArrange()
-  reaper.Undo_EndBlock("Import vidéo de référence sur « " .. track_name .. " »", -1)
+  reaper.Undo_EndBlock("Import reference video on '" .. track_name .. "'", -1)
 
   if not item then
-    reaper.MB(err, "Import vidéo", 0)
+    reaper.MB(err, "Import video", 0)
     return
   end
 
   reaper.SetEditCurPos(0, true, false)
-  log("Vidéo posée sur « " .. track_name .. " » à " .. pos .. " s : " .. video)
+  log("Video placed on '" .. track_name .. "' at " .. pos .. " s: " .. video)
 
-  if projfn ~= "" then
+  if req and req.NEW_PROJECT == "1" then
+    -- New project: save it under the requested name (&8 = becomes the project's file name).
+    reaper.Main_SaveProjectEx(proj, req.PROJECT, 8)
+    log("New project saved: " .. req.PROJECT)
+  elseif projfn ~= "" then
     reaper.Main_SaveProject(proj, false)
-    log("Projet enregistré : " .. projfn)
+    log("Project saved: " .. projfn)
   end
-  if req then os.remove(req_path) end       -- consigne consommée
+  if req then os.remove(req_file) end       -- request used
 end
 
--- Attend que le projet passé en ligne de commande soit chargé (fichier .RPP connu).
-local t0 = reaper.time_precise()
-local function wait_project()
+-- Entry point: read the request, then wait for the right project to be active.
+local req_file = request_path()
+local req = read_request(req_file)
+
+if req then
+  local created = tonumber(req.CREATED) or 0
+  if os.time() - created > REQUEST_MAX_AGE_S or not req.VIDEO or req.VIDEO == "" then
+    log("Ignoring an old or incomplete import request: " .. req_file)
+    os.remove(req_file)
+    req = nil
+  end
+end
+
+if not req then
   local proj, projfn = reaper.EnumProjects(-1)
-  projfn = projfn or ""
-  local ready = projfn ~= "" and reaper.file_exists((projfn:gsub("%.[Rr][Pp][Pp]$", "")) .. ".import.txt")
-  if ready or reaper.time_precise() - t0 > WAIT_PROJECT_S then
-    run(proj, projfn)
-  else
-    reaper.defer(wait_project)
+  run(proj, projfn or "", nil, nil)
+else
+  local t0 = reaper.time_precise()
+  local function wait_project()
+    local proj, projfn = reaper.EnumProjects(-1)
+    projfn = projfn or ""
+    local ready
+    if req.NEW_PROJECT == "1" then
+      ready = projfn == ""                          -- untitled new project
+    else
+      ready = norm(projfn) == norm(req.PROJECT)     -- the copied template is loaded
+    end
+    if ready then
+      run(proj, projfn, req, req_file)
+    elseif reaper.time_precise() - t0 > WAIT_PROJECT_S then
+      reaper.MB("The project was not loaded in time:\n" .. (req.PROJECT or "?") ..
+                "\n\nOpen it and run this action again within 5 minutes.", "Import video", 0)
+    else
+      reaper.defer(wait_project)
+    end
   end
+  wait_project()
 end
-
-wait_project()

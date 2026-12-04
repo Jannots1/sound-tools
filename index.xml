@@ -55,6 +55,10 @@
     <reapack name="SoundRef_Import_Reference_Video.lua" type="script" desc="SoundRef: import reference video on VIDEO track">
       <version name="1.0" author="Jannots1">
         <changelog><![CDATA[Initial release.]]></changelog>
+        <source main="main">https://github.com/Jannots1/sound-tools/raw/85b2e7d/reaper/SoundRef_Import_Reference_Video.lua</source>
+      </version>
+      <version name="1.1" author="Jannots1">
+        <changelog><![CDATA[New project support (saves it under the requested name). Empty track name = VIDEO. Import request moved to %APPDATA%\SoundRefCapture\pending_import.txt. English text.]]></changelog>
         <source main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/SoundRef_Import_Reference_Video.lua</source>
       </version>
     </reapack>

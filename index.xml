@@ -46,6 +46,11 @@
       </version>
       <version name="1.3" author="Jannots1">
         <changelog><![CDATA[Applying tags also sets the project render metadata wildcards when missing (no separate setup step).]]></changelog>
+        <source main="main">https://github.com/Jannots1/sound-tools/raw/86a1f0e/reaper/UCS_AutoTag_Claude.lua</source>
+        <source file="UCS_v8.2.1_CatIDs.tsv">https://github.com/Jannots1/sound-tools/raw/86a1f0e/reaper/UCS_v8.2.1_CatIDs.tsv</source>
+      </version>
+      <version name="1.3.1" author="Jannots1">
+        <changelog><![CDATA[Fix "unfinished string" error on load (line break inside a string literal).]]></changelog>
         <source main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/UCS_AutoTag_Claude.lua</source>
         <source file="UCS_v8.2.1_CatIDs.tsv">https://github.com/Jannots1/sound-tools/raw/main/reaper/UCS_v8.2.1_CatIDs.tsv</source>
       </version>

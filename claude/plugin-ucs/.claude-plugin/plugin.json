@@ -1,0 +1,8 @@
+{
+  "name": "ucs",
+  "version": "1.0.0",
+  "description": "UCS sound librarian for the SJANNOT library: CatIDs, FX Names, descriptions, keywords, file naming, folder audits, Soundminer metadata and the REAPER UCS workflow.",
+  "author": { "name": "Jannots1" },
+  "repository": "https://github.com/Jannots1/sound-tools",
+  "license": "MIT"
+}

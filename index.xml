@@ -71,11 +71,22 @@
       </version>
       <version name="1.3" author="Jannots1">
         <changelog><![CDATA[Settings… button in the capture start window (changes apply right away).]]></changelog>
+        <source main="main">https://github.com/Jannots1/sound-tools/raw/37cfabe/reaper/SoundRef_Import_Reference_Video.lua</source>
+        <source file="sound_ref_capture.py">https://github.com/Jannots1/sound-tools/raw/37cfabe/sound-ref-capture/sound_ref_capture.py</source>
+        <source file="setup_gui.py">https://github.com/Jannots1/sound-tools/raw/37cfabe/sound-ref-capture/setup_gui.py</source>
+        <source file="capture_ui.py">https://github.com/Jannots1/sound-tools/raw/37cfabe/sound-ref-capture/capture_ui.py</source>
+        <source file="SoundRef_Capture.bat">https://github.com/Jannots1/sound-tools/raw/37cfabe/sound-ref-capture/SoundRef_Capture.bat</source>
+      </version>
+      <version name="1.4" author="Jannots1">
+        <changelog><![CDATA[Easy install: SoundRef_Capture.exe (no Python needed), "SoundRef: Start capture" REAPER action, no pip package (built-in OBS client), OBS WebSocket settings read from OBS itself (with an "Enable WebSocket in OBS" button), reaper.exe, projects folder and obs64.exe detected. Log in %APPDATA%\SoundRefCapture\soundref.log.]]></changelog>
         <source main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/SoundRef_Import_Reference_Video.lua</source>
+        <source file="SoundRef_Start_Capture.lua" main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/SoundRef_Start_Capture.lua</source>
         <source file="sound_ref_capture.py">https://github.com/Jannots1/sound-tools/raw/main/sound-ref-capture/sound_ref_capture.py</source>
         <source file="setup_gui.py">https://github.com/Jannots1/sound-tools/raw/main/sound-ref-capture/setup_gui.py</source>
         <source file="capture_ui.py">https://github.com/Jannots1/sound-tools/raw/main/sound-ref-capture/capture_ui.py</source>
+        <source file="obs_client.py">https://github.com/Jannots1/sound-tools/raw/main/sound-ref-capture/obs_client.py</source>
         <source file="SoundRef_Capture.bat">https://github.com/Jannots1/sound-tools/raw/main/sound-ref-capture/SoundRef_Capture.bat</source>
+        <source file="SoundRef_Capture.exe">https://github.com/Jannots1/sound-tools/releases/download/soundref-1.4/SoundRef_Capture.exe</source>
       </version>
     </reapack>
   </category>

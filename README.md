@@ -93,23 +93,30 @@ Values cannot contain `;` or `=` (the script replaces them with `,` and `-`).
 3. Creates `<PROJECTS_DIR>/<Object>/` (timestamp suffix if the name exists). With a template, copies it (never modified) to `<Object>.RPP`. With no template, REAPER starts a new project (its own default project template applies) and it is saved as `<Object>.RPP`.
 4. Opens REAPER with the project and `SoundRef_Import_Reference_Video.lua`, which puts the video on the video track at 0 s and saves. An empty track name means `VIDEO`; the track is created if missing.
 
-Setup:
+### Quick start (for anyone with REAPER and OBS 28+)
 
-- Install with ReaPack: search for "SoundRef" (category Video). Along with the Lua script, ReaPack installs the Python files and `SoundRef_Capture.bat` in `%APPDATA%\REAPER\Scripts\sound-tools\Video\`; a ReaPack sync updates them all. Then install the OBS client for Python:
+No Python and no pip needed.
 
-```
-pip install obsws-python
-```
+1. REAPER: **Extensions > ReaPack > Import repositories…**, paste `https://github.com/Jannots1/sound-tools/raw/main/index.xml`.
+2. **Extensions > ReaPack > Browse packages**, search "SoundRef", install it. ReaPack puts everything in `%APPDATA%\REAPER\Scripts\sound-tools\Video\` and a sync updates it.
+3. Run the action **SoundRef: Start capture** (Actions list; give it a shortcut or a toolbar button).
+4. The first time, the settings window opens with what was found on the PC: `reaper.exe`, the REAPER projects folder, `obs64.exe` and the OBS WebSocket settings (read from OBS itself). If OBS says the WebSocket server is off, close OBS and click **Enable WebSocket in OBS**. Pick a template if you want one, then **Save**.
 
-- OBS 28+: **Tools > WebSocket Server Settings**, enable it, and enter the port and password in the settings window. No scene to create: the script sets up the Unreal window capture itself. Any recording format REAPER reads works (MKV and MP4 tested).
-- Settings window: **Settings…** in the start window, or `SoundRef_Capture.bat --setup` (it also opens on the first run). Changes made from the start window apply right away. Pick the template (optional), projects folder, `reaper.exe`, OBS WebSocket port/password, the scene used by the "whole OBS scene" choice (**Read OBS scenes** also tests the connection) and the stop hotkey. Settings are saved in `%APPDATA%\SoundRefCapture\config.json`, outside the repository, so updates keep them. The OBS password is stored there in plain text.
-- Run `SoundRef_Capture.bat` (or `python sound_ref_capture.py`) from the ReaPack folder above. Without any window at start: `--object Door_Metal_Heavy --no-dialog`. Test without OBS: `--object Test --video D:\clip.mp4`. From a clone of this repository, the Python script uses `reaper/SoundRef_Import_Reference_Video.lua`.
+`SoundRef_Capture.exe` is not signed: Windows SmartScreen or the antivirus may ask once before running it (**More info > Run anyway**).
+
+Details:
+
+- OBS: no scene to create; the tool sets up the Unreal window capture itself. Any recording format REAPER reads works (MKV and MP4 tested). With **Read the WebSocket port and password from OBS** unchecked, enter the host, port and password by hand (**Tools > WebSocket Server Settings** in OBS).
+- Settings window: **Settings…** in the start window, or `SoundRef_Capture.exe --setup` (it also opens on the first run). Changes made from the start window apply right away. Pick the template (optional), projects folder, `reaper.exe`, the scene used by the "whole OBS scene" choice (**Read OBS scenes** also tests the connection) and the record/stop hotkey. Settings are saved in `%APPDATA%\SoundRefCapture\config.json`, outside the repository, so updates keep them. A manually entered OBS password is stored there in plain text.
+- The last run is logged in `%APPDATA%\SoundRefCapture\soundref.log`; the .exe also shows errors in a window.
+- Launchers: `SoundRef_Capture.exe` (no Python needed), or `SoundRef_Capture.bat` / `python sound_ref_capture.py` with Python 3.10+ (standard library only). Without any window at start: `--object Door_Metal_Heavy --no-dialog`. Test without OBS: `--object Test --video D:\clip.mp4`. From a clone of this repository, the Python script uses `reaper/SoundRef_Import_Reference_Video.lua`.
+- Building the .exe: `sound-ref-capture\build_exe.bat` (needs `py -3 -m pip install pyinstaller`); the result is uploaded as the `SoundRef_Capture.exe` asset of a GitHub release, which the ReaPack index points to.
 
 ### Stream Deck
 
 Two buttons, with the built-in Stream Deck actions (no plugin needed):
 
-1. **Launch**: *System > Open*, file `%APPDATA%\REAPER\Scripts\sound-tools\Video\SoundRef_Capture.bat` (installed by ReaPack). Opens the start window.
+1. **Launch**: *System > Open*, file `%APPDATA%\REAPER\Scripts\sound-tools\Video\SoundRef_Capture.exe` (installed by ReaPack; `SoundRef_Capture.bat` also works if Python is installed). Opens the start window.
 2. **Record / Stop**: *System > Hotkey*, set to the record/stop hotkey (**Ctrl+Alt+S** by default). In the start window it presses **Start recording**; while recording it stops. A second press within 1 s of the start is ignored.
 
 ## Credits

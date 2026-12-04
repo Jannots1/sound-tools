@@ -1,7 +1,11 @@
 -- @description SoundRef: import reference video on VIDEO track
 -- @author Jannots1
--- @version 1.3
+-- @version 1.4
 -- @changelog
+--   1.4: Easy install: SoundRef_Capture.exe (no Python needed), "SoundRef: Start capture"
+--        REAPER action, no pip package (built-in OBS client), OBS WebSocket settings read
+--        from OBS itself (with an "Enable WebSocket in OBS" button), reaper.exe, projects
+--        folder and obs64.exe detected. Log in %APPDATA%\SoundRefCapture\soundref.log.
 --   1.3: Settings… button in the capture start window (changes apply right away).
 --   1.2: Also installs the SoundRef capture tool next to this script (Python start and REC
 --        windows, settings window, SoundRef_Capture.bat launcher for a Stream Deck).
@@ -12,7 +16,10 @@
 --   [nomain] ../sound-ref-capture/sound_ref_capture.py > sound_ref_capture.py
 --   [nomain] ../sound-ref-capture/setup_gui.py > setup_gui.py
 --   [nomain] ../sound-ref-capture/capture_ui.py > capture_ui.py
+--   [nomain] ../sound-ref-capture/obs_client.py > obs_client.py
 --   [nomain] ../sound-ref-capture/SoundRef_Capture.bat > SoundRef_Capture.bat
+--   [nomain] SoundRef_Capture.exe https://github.com/Jannots1/sound-tools/releases/download/soundref-1.4/SoundRef_Capture.exe
+--   [main] SoundRef_Start_Capture.lua
 -- @about
 --   Puts a reference video on the "VIDEO" track of the active project, at 0 s,
 --   then saves the project. The track is created at the top if it does not exist.

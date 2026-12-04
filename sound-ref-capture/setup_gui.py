@@ -11,7 +11,7 @@ Start it with:
     python setup_gui.py                        (same thing)
 
 No dependency: tkinter ships with Python on Windows.
-"Read OBS scenes" uses obsws-python if it is installed.
+"Read OBS scenes" connects to OBS with obs_client.py (no package to install).
 """
 
 from __future__ import annotations
@@ -65,15 +65,25 @@ class SetupWindow:
         obs = self._section("OBS Studio", 1)
         self._path_row(obs, 0, "obs64.exe", "OBS_EXE", cfg, kind="file",
                        filetypes=[("Program", "*.exe")])
-        self._text_row(obs, 1, "WebSocket host", "OBS_HOST", cfg)
-        self._text_row(obs, 2, "WebSocket port", "OBS_PORT", cfg, width=8)
-        self._password_row(obs, 3, cfg)
-        self._scene_row(obs, 4, cfg)
-        self._path_row(obs, 5, "Recording folder\n(empty = OBS setting)", "OBS_RECORD_DIR",
+        auto = self._check_row(obs, 1, "Read the WebSocket port and password from OBS (recommended)",
+                               "OBS_AUTO_CONNECT", cfg)
+        auto.configure(command=self._update_obs_state)
+        self.obs_status = ttk.Label(obs, foreground="gray")
+        self.obs_status.grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        self.enable_btn = ttk.Button(obs, text="Enable WebSocket in OBS", command=self._enable_websocket)
+        self.enable_btn.grid(row=2, column=2, padx=(6, 0))
+        self.manual_entries = [
+            self._text_row(obs, 3, "WebSocket host", "OBS_HOST", cfg),
+            self._text_row(obs, 4, "WebSocket port", "OBS_PORT", cfg, width=8),
+            self._password_row(obs, 5, cfg),
+        ]
+        self._scene_row(obs, 6, cfg)
+        self._path_row(obs, 7, "Recording folder\n(empty = OBS setting)", "OBS_RECORD_DIR",
                        cfg, kind="dir")
-        self._check_row(obs, 6, "Start OBS automatically if it is not running",
+        self._check_row(obs, 8, "Start OBS automatically if it is not running",
                         "OBS_LAUNCH_IF_NEEDED", cfg)
-        self._text_row(obs, 7, "Record/stop hotkey (global)\ne.g. ctrl+alt+s, f10", "STOP_HOTKEY", cfg)
+        self._text_row(obs, 9, "Record/stop hotkey (global)\ne.g. ctrl+alt+s, f10", "STOP_HOTKEY", cfg)
+        self._update_obs_state()
 
         # --- Unreal -----------------------------------------------------------
         ue = self._section("Unreal", 2)
@@ -130,12 +140,14 @@ class SetupWindow:
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=2)
         entry = ttk.Entry(parent, textvariable=var, width=width or 30)
         entry.grid(row=row, column=1, sticky="w" if width else "ew", pady=2)
+        return entry
 
     def _check_row(self, parent, row, label, key, cfg):
         var = tk.BooleanVar(value=bool(cfg[key]))
         self.vars[key] = var
-        ttk.Checkbutton(parent, text=label, variable=var).grid(row=row, column=0, columnspan=3,
-                                                              sticky="w", pady=2)
+        check = ttk.Checkbutton(parent, text=label, variable=var)
+        check.grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
+        return check
 
     def _password_row(self, parent, row, cfg):
         var = tk.StringVar(value=cfg["OBS_PASSWORD"])
@@ -148,6 +160,7 @@ class SetupWindow:
         ttk.Checkbutton(parent, text="Show", variable=show,
                         command=lambda: entry.configure(show="" if show.get() else "•")) \
             .grid(row=row, column=2, sticky="w", padx=(6, 0))
+        return entry
 
     def _scene_row(self, parent, row, cfg):
         var = tk.StringVar(value=cfg["OBS_SCENE"])
@@ -159,19 +172,61 @@ class SetupWindow:
         ttk.Button(parent, text="Read OBS scenes", command=self._load_scenes) \
             .grid(row=row, column=2, padx=(6, 0))
 
+    # ---------------------------------------------------------------- OBS connection
+    def _update_obs_state(self):
+        """Shows what was found in OBS's settings; greys out the manual fields in automatic mode."""
+        from obs_client import read_obs_websocket_settings
+        auto = bool(self.vars["OBS_AUTO_CONNECT"].get())
+        for entry in self.manual_entries:
+            entry.configure(state="disabled" if auto else "normal")
+        found = read_obs_websocket_settings()
+        if found is None:
+            text, can_enable = "OBS WebSocket settings not found (OBS 28+ needed): fill in the fields below.", True
+        elif found["enabled"]:
+            text, can_enable = f"Found in OBS: WebSocket server on, port {found['port']}.", False
+        else:
+            text, can_enable = "Found in OBS: the WebSocket server is OFF.", True
+        self.obs_status.configure(text=text, foreground="gray" if not can_enable else "#b05000")
+        if can_enable:
+            self.enable_btn.grid()
+        else:
+            self.enable_btn.grid_remove()
+
+    def _connection(self):
+        """(host, port, password) from OBS's settings or from the fields, as currently shown."""
+        if self.vars["OBS_AUTO_CONNECT"].get():
+            from obs_client import read_obs_websocket_settings
+            found = read_obs_websocket_settings()
+            if found:
+                return "localhost", found["port"], found["password"] if found["auth"] else ""
+        return self.vars["OBS_HOST"].get().strip(), int(self.vars["OBS_PORT"].get()), self.vars["OBS_PASSWORD"].get()
+
+    def _enable_websocket(self):
+        """Turns the WebSocket server on in OBS's settings file (OBS must be closed)."""
+        from obs_client import enable_obs_websocket
+        if self.app._obs_is_running():
+            messagebox.showwarning("OBS", "Close OBS first, then click this button again.\n\n"
+                                   "(OBS rewrites its settings when it closes.)", parent=self.root)
+            return
+        try:
+            found = enable_obs_websocket()
+        except (OSError, ValueError) as err:
+            messagebox.showerror("OBS", f"Cannot change OBS's settings: {err}\n\n"
+                                 "Enable it in OBS: Tools > WebSocket Server Settings.", parent=self.root)
+            return
+        self.vars["OBS_AUTO_CONNECT"].set(True)
+        self._update_obs_state()
+        messagebox.showinfo("OBS", f"WebSocket server enabled (port {found['port']}).\n"
+                            "It starts with OBS next time.", parent=self.root)
+
     # ---------------------------------------------------------------- actions
     def _load_scenes(self):
         """Connects to OBS with the values typed in (even unsaved) and lists the scenes.
         Also works as a connection test."""
+        from obs_client import OBSClient
         try:
-            import obsws_python as obs
-        except ImportError:
-            messagebox.showerror("OBS", "Missing module: pip install obsws-python", parent=self.root)
-            return
-        try:
-            port = int(self.vars["OBS_PORT"].get())
-            client = obs.ReqClient(host=self.vars["OBS_HOST"].get().strip(), port=port,
-                                   password=self.vars["OBS_PASSWORD"].get(), timeout=5)
+            host, port, password = self._connection()
+            client = OBSClient(host=host, port=port, password=password, timeout=5)
         except Exception as err:
             messagebox.showerror(
                 "OBS", f"Cannot connect: {err}\n\nIs OBS running, with the WebSocket server "
@@ -231,7 +286,7 @@ class SetupWindow:
 
         if data["OBS_LAUNCH_IF_NEEDED"] and not Path(data["OBS_EXE"].strip() or "_").is_file():
             warnings.append("obs64.exe not found: OBS cannot be started automatically.")
-        if data["OBS_PASSWORD"] in ("", "CHANGE_ME"):
+        if not data["OBS_AUTO_CONNECT"] and data["OBS_PASSWORD"] in ("", "CHANGE_ME"):
             warnings.append("WebSocket password empty or unchanged.")
 
         if errors:

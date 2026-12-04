@@ -21,7 +21,8 @@ Automates the "reference video -> REAPER project" workflow for an Unreal object:
 Requirements
 ------------
     Python 3.9+ (Windows)
-    pip install obsws-python          # obs-websocket v5 client (OBS 28 and later)
+    No package to install: obs_client.py talks to obs-websocket v5 (OBS 28 and later).
+    Colleagues can use SoundRef_Capture.exe (built with build_exe.bat) and need no Python.
 
 Usage
 -----
@@ -77,7 +78,9 @@ UNREAL_OBJECT_MAX_AGE_H = 12
 OBS_EXE = Path(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe")
 OBS_HOST = "localhost"
 OBS_PORT = 4455                    # OBS > Tools > WebSocket Server Settings
-OBS_PASSWORD = "CHANGE_ME"         # same place ("" if authentication is disabled)
+OBS_PASSWORD = ""                  # same place ("" if authentication is disabled)
+# Read the WebSocket port and password from OBS's own settings (no copy-paste).
+OBS_AUTO_CONNECT = True
 OBS_LAUNCH_IF_NEEDED = True        # start OBS if it does not answer
 OBS_LAUNCH_TIMEOUT_S = 30          # max wait for the WebSocket after starting OBS
 # Scene used by the "whole OBS scene" capture choice. "" = keep the current scene.
@@ -99,7 +102,8 @@ REAPER_TEMPLATE: Path | None = None
 PROJECTS_DIR = Path.home() / "Documents" / "REAPER Media" / "Objects"
 # Lua ReaScript that imports the video. Installed by ReaPack next to this script
 # (Scripts/sound-tools/Video); in a clone of the repository it is in reaper/.
-_HERE = Path(__file__).resolve().parent
+# Frozen .exe (PyInstaller): the files installed next to it are next to sys.executable.
+_HERE = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 REAPER_IMPORT_SCRIPT = next(
     (p for p in (_HERE / "SoundRef_Import_Reference_Video.lua",
                  _HERE.parent / "reaper" / "SoundRef_Import_Reference_Video.lua") if p.is_file()),
@@ -130,6 +134,7 @@ CONFIG_SPEC: dict[str, str] = {
     "COPY_VIDEO_TO_PROJECT": "bool",
     "REAPER_USE_EXISTING_INSTANCE": "bool",
     "OBS_EXE": "path",
+    "OBS_AUTO_CONNECT": "bool",
     "OBS_HOST": "str",
     "OBS_PORT": "int",
     "OBS_PASSWORD": "str",
@@ -215,15 +220,41 @@ def save_config(data: dict) -> None:
 # -----------------------------------------------------------------------------
 # Helpers
 # -----------------------------------------------------------------------------
+LOG_FILE = APP_DATA_DIR / "soundref.log"
+
+
 def setup_logging() -> None:
-    """Readable console log: time, level, message."""
+    """Readable log: time, level, message. Console when there is one (not in the .exe),
+    and always LOG_FILE (last run only), so errors can be read afterwards."""
+    handlers: list[logging.Handler] = []
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler())
+    try:
+        APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.FileHandler(LOG_FILE, mode="w", encoding="utf-8"))
+    except OSError:
+        pass
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s  %(levelname)-7s %(message)s",
         datefmt="%H:%M:%S",
+        handlers=handlers or [logging.NullHandler()],
     )
-    # obsws-python logs the WebSocket password in clear text at INFO level: keep only its warnings.
-    logging.getLogger("obsws_python").setLevel(logging.WARNING)
+
+
+def show_error(message: str) -> None:
+    """Error window for the .exe, which has no console to show the log."""
+    if sys.stderr is not None:
+        return
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror("SoundRef", f"{message}\n\nLog: {LOG_FILE}", parent=root)
+        root.destroy()
+    except Exception:
+        pass
 
 
 def step(num: int, title: str) -> None:
@@ -292,14 +323,6 @@ def wait_for_file_ready(path: Path, timeout_s: float = 30.0) -> None:
 # -----------------------------------------------------------------------------
 # OBS
 # -----------------------------------------------------------------------------
-def _import_obsws():
-    try:
-        import obsws_python as obs  # type: ignore
-        return obs
-    except ImportError:
-        raise WorkflowError("The 'obsws-python' module is missing. Install it: pip install obsws-python")
-
-
 def _obs_is_running() -> bool:
     """Checks with tasklist whether obs64.exe is running."""
     try:
@@ -310,13 +333,28 @@ def _obs_is_running() -> bool:
         return False
 
 
+def obs_connection() -> tuple[str, int, str]:
+    """(host, port, password) to use: read from OBS's own settings when OBS_AUTO_CONNECT is on."""
+    if OBS_AUTO_CONNECT:
+        from obs_client import read_obs_websocket_settings
+        found = read_obs_websocket_settings()
+        if found:
+            if not found["enabled"]:
+                raise WorkflowError("The WebSocket server is off in OBS.\n"
+                                    "  -> Settings… > Enable WebSocket in OBS (OBS must be closed), "
+                                    "or OBS > Tools > WebSocket Server Settings > Enable.")
+            return "localhost", found["port"], found["password"] if found["auth"] else ""
+        log.warning("OBS WebSocket settings not found: using the port and password from the settings.")
+    return OBS_HOST, OBS_PORT, OBS_PASSWORD
+
+
 def connect_obs():
     """Connects to the OBS WebSocket, starting OBS if needed."""
-    obs = _import_obsws()
+    from obs_client import OBSClient
 
     def try_connect():
-        # obsws-python raises if the connection or authentication fails.
-        return obs.ReqClient(host=OBS_HOST, port=OBS_PORT, password=OBS_PASSWORD, timeout=5)
+        host, port, password = obs_connection()
+        return OBSClient(host=host, port=port, password=password, timeout=5)
 
     try:
         client = try_connect()
@@ -324,8 +362,8 @@ def connect_obs():
         if _obs_is_running():
             raise WorkflowError(
                 f"OBS is running but the WebSocket refuses the connection ({first_err}).\n"
-                f"  -> Check OBS > Tools > WebSocket Server Settings: enabled, "
-                f"port {OBS_PORT}, same password as in the settings (--setup)."
+                f"  -> Check OBS > Tools > WebSocket Server Settings (enabled), "
+                f"and the OBS connection in Settings…."
             )
         if not OBS_LAUNCH_IF_NEEDED:
             raise WorkflowError("OBS is not running (and starting it automatically is off).")
@@ -347,7 +385,7 @@ def connect_obs():
                 log.info("  … waiting for the OBS WebSocket")
         if client is None:
             raise WorkflowError(
-                f"Cannot reach the OBS WebSocket on {OBS_HOST}:{OBS_PORT} "
+                f"Cannot reach the OBS WebSocket "
                 f"after {OBS_LAUNCH_TIMEOUT_S} s. Is the WebSocket server enabled?"
             )
 
@@ -434,7 +472,7 @@ def record_with_obs(object_name: str, capture: dict) -> Path:
         if OBS_RECORD_DIR is not None:
             OBS_RECORD_DIR.mkdir(parents=True, exist_ok=True)
             try:
-                # SetRecordDirectory: obs-websocket 5.3+ (OBS 30+) and a recent obsws-python.
+                # SetRecordDirectory: obs-websocket 5.3+ (OBS 30+).
                 client.set_record_directory(str(OBS_RECORD_DIR))
                 log.info("OBS recording folder: %s", OBS_RECORD_DIR)
             except Exception as err:
@@ -507,12 +545,67 @@ def project_preview(raw_name: str) -> str:
 
 
 # -----------------------------------------------------------------------------
+# Detection of this machine's REAPER and OBS (defaults before the first setup)
+# -----------------------------------------------------------------------------
+_DETECTED: dict[str, Path] = {}
+
+
+def _registry_default(subkey: str) -> str | None:
+    """(Default) value of HKLM/HKCU\\<subkey>, 64- or 32-bit view; None if absent."""
+    try:
+        import winreg
+    except ImportError:
+        return None
+    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(root, subkey, 0, winreg.KEY_READ | view) as key:
+                    value, _ = winreg.QueryValueEx(key, "")
+                    if value:
+                        return str(value)
+            except OSError:
+                continue
+    return None
+
+
+def detect_defaults(reaper_exe: str | None = None, reaper_resource: str | None = None) -> None:
+    """Sets REAPER_EXE, PROJECTS_DIR and OBS_EXE from this machine.
+
+    Called before the settings file is read, so saved settings still win.
+    reaper_exe / reaper_resource: given by the REAPER action that starts the tool.
+    """
+    global REAPER_EXE, PROJECTS_DIR, OBS_EXE
+    exe = Path(reaper_exe) if reaper_exe else None
+    if not (exe and exe.is_file()):
+        install = _registry_default(r"SOFTWARE\REAPER")
+        exe = Path(install) / "reaper.exe" if install else None
+    if exe and exe.is_file():
+        REAPER_EXE = _DETECTED["reaper"] = exe
+
+    # REAPER's default save path (Preferences > Paths) for the projects folder.
+    resource = Path(reaper_resource) if reaper_resource else \
+        Path(os.environ.get("APPDATA", str(Path.home()))) / "REAPER"
+    try:
+        ini = (resource / "reaper.ini").read_text(encoding="utf-8", errors="replace")
+        m = re.search(r"^defsavepath=(.+)$", ini, re.M)
+        if m and m.group(1).strip():
+            PROJECTS_DIR = Path(m.group(1).strip())
+    except OSError:
+        pass
+
+    obs_dir = _registry_default(r"SOFTWARE\OBS Studio")
+    if obs_dir and (Path(obs_dir) / "bin" / "64bit" / "obs64.exe").is_file():
+        OBS_EXE = Path(obs_dir) / "bin" / "64bit" / "obs64.exe"
+
+
+# -----------------------------------------------------------------------------
 # REAPER project
 # -----------------------------------------------------------------------------
 def find_reaper() -> Path:
-    """Finds reaper.exe: setting, then usual locations, then PATH."""
+    """Finds reaper.exe: setting, then the detected one, usual locations, then PATH."""
     candidates = [
         REAPER_EXE,
+        *_DETECTED.values(),
         Path(r"C:\Program Files\REAPER (x64)\reaper.exe"),
         Path(r"C:\Program Files\REAPER\reaper.exe"),
     ]
@@ -632,10 +725,13 @@ def main() -> int:
                         help="No start window: uses --object and the main Unreal window.")
     parser.add_argument("--setup", action="store_true",
                         help="Opens the settings window (template, folders, OBS…) and exits.")
+    parser.add_argument("--reaper-exe", help="reaper.exe of the REAPER that started the tool.")
+    parser.add_argument("--reaper-resource", help="REAPER resource folder (where reaper.ini is).")
     args = parser.parse_args()
 
     try:
-        # --- Settings: window on request or on the first run ---
+        # --- Settings: detected defaults, then the saved settings, then the window if needed ---
+        detect_defaults(args.reaper_exe, args.reaper_resource)
         has_config = load_config()
         if args.setup or not has_config:
             if not has_config:
@@ -703,10 +799,13 @@ def main() -> int:
 
     except WorkflowError as err:
         log.error("%s", err)
+        if "cancelled" not in str(err).lower():
+            show_error(str(err))
     except KeyboardInterrupt:
         log.error("Interrupted by the user.")
-    except Exception:
+    except Exception as err:
         log.exception("Unexpected error:")
+        show_error(f"Unexpected error: {err}")
     return 1
 
 

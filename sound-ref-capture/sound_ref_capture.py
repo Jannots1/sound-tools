@@ -20,6 +20,7 @@ Dépendances
 
 Usage
 -----
+    python sound_ref_capture.py --setup             # fenêtre de configuration (permanente)
     python sound_ref_capture.py                     # nom via OBJECT_NAME / Unreal / saisie
     python sound_ref_capture.py --objet "Door_Metal_Heavy"
     python sound_ref_capture.py --video "D:\\Captures\\clip.mp4" --objet Lamp   # sans OBS
@@ -40,8 +41,16 @@ import time
 from pathlib import Path
 
 # =============================================================================
-# CONFIGURATION — à adapter à ta machine
+# CONFIGURATION — valeurs PAR DÉFAUT
+# -----------------------------------------------------------------------------
+# Les réglages se font dans la fenêtre de setup :
+#     python sound_ref_capture.py --setup
+# Ils sont enregistrés dans CONFIG_FILE (ci-dessous) et remplacent ces valeurs.
+# La fenêtre s'ouvre aussi d'elle-même au premier lancement.
 # =============================================================================
+
+# Fichier de configuration permanent (hors du dépôt : survit aux mises à jour).
+CONFIG_FILE = Path(os.environ.get("APPDATA", str(Path.home()))) / "SoundRefCapture" / "config.json"
 
 # --- Nom de l'objet ----------------------------------------------------------
 # Laisser vide ("") pour le déterminer automatiquement, dans cet ordre :
@@ -85,6 +94,88 @@ REAPER_USE_EXISTING_INSTANCE = True
 # =============================================================================
 
 log = logging.getLogger("SoundRef")
+
+# Réglages modifiables dans la fenêtre de setup et sauvegardés dans CONFIG_FILE.
+# Type : "path" (chemin obligatoire), "path_opt" (chemin facultatif, vide = None),
+#        "str", "int", "bool".
+CONFIG_SPEC: dict[str, str] = {
+    "REAPER_TEMPLATE": "path",
+    "PROJECTS_DIR": "path",
+    "REAPER_EXE": "path",
+    "VIDEO_TRACK_NAME": "str",
+    "COPY_VIDEO_TO_PROJECT": "bool",
+    "REAPER_USE_EXISTING_INSTANCE": "bool",
+    "OBS_EXE": "path",
+    "OBS_HOST": "str",
+    "OBS_PORT": "int",
+    "OBS_PASSWORD": "str",
+    "OBS_SCENE": "str",
+    "OBS_RECORD_DIR": "path_opt",
+    "OBS_LAUNCH_IF_NEEDED": "bool",
+    "UNREAL_OBJECT_FILE": "path",
+}
+
+
+# -----------------------------------------------------------------------------
+# Configuration persistante
+# -----------------------------------------------------------------------------
+def current_config() -> dict:
+    """Renvoie les réglages actuels sous forme sérialisable en JSON."""
+    out = {}
+    for key, kind in CONFIG_SPEC.items():
+        val = globals()[key]
+        if kind in ("path", "path_opt"):
+            out[key] = "" if val is None else str(val)
+        else:
+            out[key] = val
+    return out
+
+
+def apply_config(data: dict) -> None:
+    """Applique un dictionnaire de réglages aux variables du module (clés inconnues ignorées)."""
+    for key, kind in CONFIG_SPEC.items():
+        if key not in data:
+            continue
+        raw = data[key]
+        try:
+            if kind == "path":
+                val = Path(str(raw).strip()) if str(raw).strip() else globals()[key]
+            elif kind == "path_opt":
+                val = Path(str(raw).strip()) if str(raw or "").strip() else None
+            elif kind == "int":
+                val = int(raw)
+            elif kind == "bool":
+                val = raw if isinstance(raw, bool) else str(raw).lower() in ("1", "true", "oui", "yes")
+            else:
+                val = str(raw)
+        except (TypeError, ValueError):
+            log.warning("Réglage « %s » invalide dans %s : %r (valeur par défaut gardée)",
+                        key, CONFIG_FILE, raw)
+            continue
+        globals()[key] = val
+
+
+def load_config() -> bool:
+    """Charge CONFIG_FILE s'il existe. Renvoie True si un fichier a été lu."""
+    if not CONFIG_FILE.is_file():
+        return False
+    try:
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    except Exception as err:
+        raise WorkflowError(f"Configuration illisible ({CONFIG_FILE}) : {err}\n"
+                            f"  -> Relance avec --setup pour la réécrire.")
+    apply_config(data)
+    return True
+
+
+def save_config(data: dict) -> None:
+    """Enregistre les réglages dans CONFIG_FILE et les applique."""
+    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(CONFIG_FILE)                 # écriture atomique : pas de fichier à moitié écrit
+    apply_config(data)
+    log.info("Configuration enregistrée : %s", CONFIG_FILE)
 
 # Caractères interdits dans un nom de fichier Windows + noms réservés.
 _FORBIDDEN_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -443,9 +534,24 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Capture OBS -> projet REAPER pour un objet Unreal.")
     parser.add_argument("--objet", help="Nom de l'objet (prioritaire sur tout le reste).")
     parser.add_argument("--video", help="Vidéo existante : saute la capture OBS.")
+    parser.add_argument("--setup", action="store_true",
+                        help="Ouvre la fenêtre de configuration (template, dossiers, OBS…) puis quitte.")
     args = parser.parse_args()
 
     try:
+        # --- Configuration : fenêtre de setup sur demande ou au premier lancement ---
+        has_config = load_config()
+        if args.setup or not has_config:
+            if not has_config:
+                log.info("Aucune configuration trouvée (%s) : ouverture de la fenêtre de setup.", CONFIG_FILE)
+            import setup_gui  # même dossier que ce script
+            saved = setup_gui.run(sys.modules[__name__])
+            if args.setup:
+                return 0 if saved else 1
+            if not saved:
+                raise WorkflowError("Configuration annulée : rien n'a été lancé.")
+        log.info("Configuration : %s", CONFIG_FILE)
+
         # Le nom est demandé AVANT la capture : une faute de frappe ne fait pas perdre la prise.
         step(1, "Identification de l'objet")
         object_name = resolve_object_name(args.objet)

@@ -10,6 +10,7 @@ Tools for recording, naming and tagging sounds with the **Universal Category Sys
 | `reaper/` | `UCS_Setup_Render_Metadata_Wildcards.lua` | Sets the project render metadata (iXML USER, BWF, INFO) to `$region(Tag)[;]` wildcards, so a normal render writes each region's own UCS metadata. |
 | `reaper/` | `UCS_AutoTag_Claude.lua` | ReaImGui window: reads each region's track names (your sound description), asks Claude Code (`claude -p`, Claude subscription, no API key) for CatID, FX Name, Description and Keywords, lets you review/edit, then writes the region tags. Ships with `UCS_v8.2.1_CatIDs.tsv`. |
 | `reaper/` | `SoundRef_Import_Reference_Video.lua` | Puts a reference video on the `VIDEO` track at 0 s (creates the track if missing) and saves the project. Driven by `sound_ref_capture.py`, or run by hand (asks for the file). |
+| `reaper/` | `Batch_Clean_Unused_Audio.lua` | Batch version of *Clean current project directory* + *Remove selected files*: finds every `.rpp` under a folder and removes the audio files no project uses (Recycle Bin, move to `_Unused_Audio`, or delete). See [Batch clean unused audio](#batch-clean-unused-audio). |
 | `sound-ref-capture/` | `setup_gui.py` | Settings window for `sound_ref_capture.py` (`--setup`): template, projects folder, executables, OBS connection and scene. |
 | `sound-ref-capture/` | `capture_ui.py` | Start window (object name, REAPER project path, Unreal window to capture) and always-on-top REC window with a Stop button and a global stop hotkey. |
 | `sound-ref-capture/` | `SoundRef_Capture.bat` | Launcher for a Stream Deck **Open** action or a shortcut; the console stays open only on error. |
@@ -118,6 +119,17 @@ Two buttons, with the built-in Stream Deck actions (no plugin needed):
 
 1. **Launch**: *System > Open*, file `%APPDATA%\REAPER\Scripts\sound-tools\Video\SoundRef_Capture.exe` (installed by ReaPack; `SoundRef_Capture.bat` also works if Python is installed). Opens the start window.
 2. **Record / Stop**: *System > Hotkey*, set to the record/stop hotkey (**Ctrl+Alt+S** by default). In the start window it presses **Start recording**; while recording it stops. A second press within 1 s of the start is ignored.
+
+## Batch clean unused audio
+
+`reaper/Batch_Clean_Unused_Audio.lua` (ReaPack: search "Batch") does what **File > Clean current project directory…** then **Remove selected files** do, for every project under a folder. REAPER's dialog cannot be driven by a script, so the script reads the `.rpp` files itself; the projects are not opened.
+
+1. Pick the root folder (folder browser with js_ReaScriptAPI, otherwise type the path), the action (`recycle`, `move` or `delete`) and whether to include subfolders.
+2. Every `.rpp` is read (`.rpp-bak` ignored). In each project folder, the script lists the audio files in the `.rpp` folder, its record path folders and the `Audio`, `Media`, `Audio Files` and `Recordings` subfolders.
+3. A file is kept if any project references it by path, if its name appears in a `.rpp` of the same folder (several projects can share one folder), or if a project open in REAPER uses it (even unsaved).
+4. The list and total size are shown in the ReaScript console; nothing is removed before you confirm. The `.reapeaks` files of removed audio go too.
+
+`recycle` (default, Windows) sends the files to the Recycle Bin; `move` puts them in an `_Unused_Audio` folder in each project folder; `delete` is permanent. Only audio files are touched (no video, MIDI or project files).
 
 ## Credits
 

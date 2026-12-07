@@ -90,4 +90,12 @@
       </version>
     </reapack>
   </category>
+  <category name="Project">
+    <reapack name="Batch_Clean_Unused_Audio.lua" type="script" desc="Batch: clean unused audio files from all REAPER projects in a folder">
+      <version name="1.0" author="Jannots1">
+        <changelog><![CDATA[Initial release.]]></changelog>
+        <source main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/Batch_Clean_Unused_Audio.lua</source>
+      </version>
+    </reapack>
+  </category>
 </index>

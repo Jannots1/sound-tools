@@ -11,6 +11,7 @@ Tools for recording, naming and tagging sounds with the **Universal Category Sys
 | `reaper/` | `UCS_AutoTag_Claude.lua` | ReaImGui window: reads each region's track names (your sound description), asks Claude Code (`claude -p`, Claude subscription, no API key) for CatID, FX Name, Description and Keywords, lets you review/edit, then writes the region tags. Ships with `UCS_v8.2.1_CatIDs.tsv`. |
 | `reaper/` | `SoundRef_Import_Reference_Video.lua` | Puts a reference video on the `VIDEO` track at 0 s (creates the track if missing) and saves the project. Driven by `sound_ref_capture.py`, or run by hand (asks for the file). |
 | `reaper/` | `Batch_Clean_Unused_Audio.lua` | Batch version of *Clean current project directory* + *Remove selected files*: finds every `.rpp` under a folder and removes the audio files no project uses (Recycle Bin, move to `_Unused_Audio`, or delete). See [Batch clean unused audio](#batch-clean-unused-audio). |
+| `reaper/` | `AudioSuite.lua` | Pro Tools AudioSuite-style window: preview, bypass and render a plugin on the selected items, or only on the time selection inside them, without splitting. See [AudioSuite](#audiosuite). |
 | `sound-ref-capture/` | `setup_gui.py` | Settings window for `sound_ref_capture.py` (`--setup`): template, projects folder, executables, OBS connection and scene. |
 | `sound-ref-capture/` | `capture_ui.py` | Start window (object name, REAPER project path, Unreal window to capture) and always-on-top REC window with a Stop button and a global stop hotkey. |
 | `sound-ref-capture/` | `SoundRef_Capture.bat` | Launcher for a Stream Deck **Open** action or a shortcut; the console stays open only on error. |
@@ -130,6 +131,17 @@ Two buttons, with the built-in Stream Deck actions (no plugin needed):
 4. The list and total size are shown in the ReaScript console; nothing is removed before you confirm. The `.reapeaks` files of removed audio go too.
 
 `recycle` (default, Windows) sends the files to the Recycle Bin; `move` puts them in an `_Unused_Audio` folder in each project folder; `delete` is permanent. Only audio files are touched (no video, MIDI or project files).
+
+## AudioSuite
+
+`reaper/AudioSuite.lua` (ReaPack: search "AudioSuite") processes selected items offline through a plugin. Requires ReaImGui; js_ReaScriptAPI is needed to dock the panel under the plugin window.
+
+1. Run the script and create the `AUDIOSUITE` track (hidden, saved with the project). Add a plugin with **FX chain...**, then **Open** its window: the panel docks under it.
+2. Select the items. With **Time selection in item**, only the part inside the time selection is processed, with crossfades at its edges (**Edge fades**); **Entire item** ignores the time selection.
+3. **Preview** loops the first selected item through the plugin; **BYPASS** compares with the dry sound. The gain slider only affects the preview.
+4. **Render** prints the result on every selected item. All enabled plugins of the `AUDIOSUITE` track are applied, in chain order.
+
+The processed take replaces the original one; tick **Keep original take** to keep both. **HANDLES** feeds the plugin extra source audio around the item. One undo reverts a render. Rendering a time selection also leaves an unused intermediate `render` file in the project media folder.
 
 ## Credits
 

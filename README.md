@@ -12,6 +12,7 @@ Tools for recording, naming and tagging sounds with the **Universal Category Sys
 | `reaper/` | `SoundRef_Import_Reference_Video.lua` | Puts a reference video on the `VIDEO` track at 0 s (creates the track if missing) and saves the project. Driven by `sound_ref_capture.py`, or run by hand (asks for the file). |
 | `reaper/` | `Batch_Clean_Unused_Audio.lua` | Batch version of *Clean current project directory* + *Remove selected files*: finds every `.rpp` under a folder and removes the audio files no project uses (Recycle Bin, move to `_Unused_Audio`, or delete). See [Batch clean unused audio](#batch-clean-unused-audio). |
 | `reaper/` | `AudioSuite.lua` | Pro Tools AudioSuite-style window: preview, bypass and render a plugin on the selected items, or only on the time selection inside them, without splitting. See [AudioSuite](#audiosuite). |
+| `reaper/` | `PitchContour_Transfer.lua` | Transfers the pitch, volume, low-pass and high-pass curves of a recorded voice to a robot / synthetic voice as editable envelopes. See [Pitch contour transfer](#pitch-contour-transfer). |
 | `sound-ref-capture/` | `setup_gui.py` | Settings window for `sound_ref_capture.py` (`--setup`): template, projects folder, executables, OBS connection and scene. |
 | `sound-ref-capture/` | `capture_ui.py` | Start window (object name, REAPER project path, Unreal window to capture) and always-on-top REC window with a Stop button and a global stop hotkey. |
 | `sound-ref-capture/` | `SoundRef_Capture.bat` | Launcher for a Stream Deck **Open** action or a shortcut; the console stays open only on error. |
@@ -142,6 +143,49 @@ Two buttons, with the built-in Stream Deck actions (no plugin needed):
 4. **Render** prints the result on every selected item. All enabled plugins of the `AUDIOSUITE` track are applied, in chain order.
 
 The processed take replaces the original one; tick **Keep original take** to keep both. **HANDLES** feeds the plugin extra source audio around the item. One undo reverts a render. Rendering a time selection also leaves an unused intermediate `render` file in the project media folder.
+
+## Pitch contour transfer
+
+Makes a robot voice follow the rises and falls of your own performance.
+
+`reaper/PitchContour_Transfer.lua` measures pitch, volume, LPF and HPF curves on a reference item and writes them as envelopes on the target item(s). Requires ReaImGui.
+
+### Installation
+
+1. **Actions > Show action list > New action > Load ReaScript…** and pick `PitchContour_Transfer.lua`.
+2. ReaImGui: **Extensions > ReaPack > Browse packages**, "ReaImGui".
+
+### Usage
+
+1. Select the reference (your voice) and the target item(s) together and click **Transfer selected items**: it analyses them and writes the ticked curves (pitch, volume, low-pass, high-pass) on the targets. The reference is the item on the highest track, or the leftmost on the same track; it is never modified. To choose by hand, use **Reference = selected item** and **Target = selected item(s)**, then **Apply**.
+2. Choose the **Alignment**: *Project time* (items already lined up; a transfer switches to *Item starts* if they do not overlap), *Item starts*, or *Fit speech start/end* (stretches the curve from the first to the last voiced sound).
+3. Adjust the curve; the orange line is what will be written. **Relative** adds the reference intonation to the target's own pitch, **Absolute** gives the target the exact reference pitch.
+4. Choose where the pitch goes and click **Apply**. Apply again after any change: the ticked curves are replaced. One undo reverts it.
+   - **Take pitch envelope**: no plugin needed. Its range is a REAPER preference (*pitch envelope range*); the script warns when the curve is clipped.
+   - **Plugin parameter**: pick the plugin and the parameter. The range is read from the values the plugin displays.
+
+| Plugin | Parameter | Range |
+|---|---|---|
+| Little AlterBoy (Soundtoys) | `Pitch`, with `ShiftMode` on Transpose | ±12 st |
+| SoundShifter Pitch (Waves) | `Pitch` (not `PitchSemitones`, which moves in steps) | ±12 st, displayed as a ratio |
+| ReaPitch (Cockos) | `1: Shift (full range)` | ±24 st |
+| kHs Pitch Shifter (Kilohearts) | `Pitch` | ±24 st |
+| UltraPitch Shift (Waves) | `Pitch`: displays interval names, so use **Unit = Manual range**, -12 / +12 | ±12 st |
+
+Names come from the versions installed in December 2026; other versions may differ.
+
+**Volume** goes to the take volume envelope. *Add to the target's dynamics* keeps the target's own level changes, *Replace them* cancels them first. The target's average level does not follow the reference, only the movement does.
+
+**Low-pass / High-pass** go to a ReaEQ named *Contour Filters*, added at the end of the target track's FX chain. A recording contains no filter curve to read, so the script looks, at each moment, for the 12 dB/oct filters that bring the average spectrum of the target closest to the reference. The result follows a muffled, distant or thin sound, but also vowels and consonants: limit it with *Low-pass never below*, *High-pass never above*, *Amount* and *Smoothing*.
+
+Unticking a curve leaves the envelope already written in place: delete it, or undo.
+
+### Limits
+
+- **One voice at a time**: music, reverb, crowds or overlapping voices give wrong pitches. Analyse the dry recording.
+- **The robot needs a pitch**: whispers, noise and heavy ring modulation or distortion cannot be shifted cleanly. Apply the pitch first, the robot effects after.
+- **Timing is not matched word by word**: if the robot says the line with another rhythm, line it up with stretch markers first, or split it and work phrase by phrase.
+- Little AlterBoy, élastique and ReaPitch do not react at the same speed (about 20 ms early to 20 ms late): correct with **Curve timing**.
 
 ## Credits
 

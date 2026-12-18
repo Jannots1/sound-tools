@@ -49,7 +49,7 @@ File name: `CatID(-UserCategory)_FX Name_SJANNOT_SOURCEID.wav`
   sausages, `Source` for raw material, `Contact Mic` when relevant. Never CatID codes, CreatorID,
   file-name fragments, recorder data or `Misc`.
 - Metadata values never contain `;` or `=` (they break REAPER region tags).
-- Recording context of the user: field recordings around Mont-Saint-Hilaire, Québec, Canada; mics
+- Recording context of the user: field recordings; mics
   LOM MikroUsi, Rode NTG3, Lom Geofon (contact), Ultrasonic EM258; recorders Sound Devices MixPre-6 II,
   Zoom F3, Zoom H4n. Often recorded as source material without context.
 

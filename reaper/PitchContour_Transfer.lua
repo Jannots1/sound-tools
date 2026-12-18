@@ -1,19 +1,21 @@
 -- @description Pitch Contour Transfer (pitch, volume, LPF and HPF of a reference voice -> target items)
 -- @author Sylvain
--- @version 1.2
--- @changelog Also transfers volume, low-pass and high-pass curves measured on the reference
+-- @version 1.4
+-- @changelog Filters are written to FabFilter Pro-Q 4 instead of ReaEQ (existing curves are converted); dynamic 3-band EQ; spectrum compared at the same moment. 1.3: pitch detection: no more octave drops on creaky voices, automatic range, 5 ms analysis, lighter smoothing
 -- @about
 --   Measures curves on a reference voice item and writes them as editable envelopes on one or
 --   several target items (e.g. a robot voice):
 --     Pitch    : take pitch envelope, or pitch parameter of a plugin on the target's track
 --                (Little AlterBoy, SoundShifter Pitch, ReaPitch...)
 --     Volume   : take volume envelope
---     LPF, HPF : frequencies of a ReaEQ named "Contour Filters", added to the target's track
+--     LPF, HPF : High Cut and Low Cut of a FabFilter Pro-Q 4 named "Contour Filters", added to
+--                the target's track
+--     EQ       : gain of three bells of the same Pro-Q 4, at fixed frequencies
 --   One click: select the reference and the target item(s), then "Transfer selected items".
 --   Pitch detection: YIN candidates + best path through the whole item (Viterbi).
 --   Filters: at each moment, the LPF and HPF that bring the average spectrum of the target
 --   closest to the spectrum of the reference.
---   Requires ReaImGui (ReaPack > ReaTeam Extensions).
+--   Requires ReaImGui (ReaPack > ReaTeam Extensions), and Pro-Q 4 for the filters and the EQ.
 
 local SCRIPT_NAME = "Pitch Contour Transfer"
 local EXT = "SJ_PitchContour"
@@ -24,7 +26,7 @@ local EXT = "SJ_PitchContour"
 local DEFAULTS = {
   threshold = 0.35,  -- confidence: cost of calling a frame unvoiced (higher = accepts more)
   gate_db   = -45,   -- frames this far below the loudest one are ignored
-  smooth_ms = 30,
+  smooth_ms = 10,
   scale_pct = 100,
   max_dev   = 12,    -- semitones
   base_st   = 0,
@@ -32,7 +34,8 @@ local DEFAULTS = {
   avg_hz    = 0,     -- 0 = measured
   fmin      = 65,
   fmax      = 500,
-  tolerance = 0.08,  -- envelope simplification, semitones
+  auto_range = true, -- narrow the search to the range really used by each voice
+  tolerance = 0.04,  -- envelope simplification, semitones
   align     = 1,     -- 1 project time, 2 item starts, 3 fit speech start/end
   nudge_ms  = 0,     -- positive = curve later
   output    = 1,     -- 1 take pitch envelope, 2 plugin parameter
@@ -49,10 +52,17 @@ local DEFAULTS = {
   vol_cut   = 24,    -- dB, deepest attenuation
   vol_boost = 6,     -- dB
   vol_match = false, -- false: added to the target's own dynamics, true: replaces them
+  tone_match = true, -- filters and EQ compare the reference with the target: true = at the same moment,
+                     -- false = with its average tone
   filt_pct  = 100,
   filt_smooth = 100, -- ms
   lp_min    = 1000,  -- Hz, the low-pass never closes below
   hp_max    = 500,   -- Hz, the high-pass never opens above
+  do_eq     = true,
+  eq_pct    = 100,
+  eq_smooth = 60,    -- ms
+  eq_f1 = 250, eq_f2 = 1000, eq_f3 = 4000, -- Hz, fixed centre of each band
+  eq_r1 = 12, eq_r2 = 12, eq_r3 = 12,      -- dB, largest boost or cut of each band
 }
 local opt = {}
 for k, d in pairs(DEFAULTS) do
@@ -61,7 +71,13 @@ for k, d in pairs(DEFAULTS) do
   elseif type(d) == "boolean" then opt[k] = v == "1"
   else opt[k] = tonumber(v) or d end
 end
+-- 1.3: finer defaults, also for those who never changed the old ones.
+if reaper.GetExtState(EXT, "version") == "" then
+  if opt.smooth_ms == 30 then opt.smooth_ms = DEFAULTS.smooth_ms end
+  if opt.tolerance == 0.08 then opt.tolerance = DEFAULTS.tolerance end
+end
 local function save_settings()
+  reaper.SetExtState(EXT, "version", "1.3", true)
   for k in pairs(DEFAULTS) do
     local v = opt[k]
     if type(v) == "boolean" then v = v and "1" or "0" end
@@ -72,7 +88,7 @@ end
 ---------------------------------------------------------------------------
 -- Pitch detection
 ---------------------------------------------------------------------------
-local SR, HOP = 12000, 120      -- analysis rate, 10 ms hop
+local SR, HOP = 12000, 60       -- analysis rate, 5 ms hop
 local HOP_S = HOP / SR
 local WIN = 300                 -- 25 ms
 local LN2 = math.log(2)
@@ -156,10 +172,11 @@ local function find_candidates(x, fmin, fmax)
         if y1 < 0.8 and y1 <= y0 and y1 < y2 then
           local den = y0 - 2 * y1 + y2
           local o = den > 0 and 0.5 * (y0 - y2) / den or 0
+          local cost = math.max(0, y1 - 0.25 * (y0 - y2) * o)
           local f = SR / (tau + o)
           if f >= fmin and f <= fmax then
             out[#out + 1] = f
-            out[#out + 1] = math.max(0, y1 - 0.25 * (y0 - y2) * o)
+            out[#out + 1] = cost
           end
         end
       end
@@ -171,19 +188,23 @@ local function find_candidates(x, fmin, fmax)
 end
 
 -- Best path through the candidates (an octave jump costs more than a slightly worse match).
+-- Only candidates between lo and hi (Hz) are used. ref = usual pitch of the voice (Hz): at equal
+-- match the higher octave wins, and this does not change what counts as voiced around ref.
 -- Returns st[i] = semitones or false (unvoiced).
-local function track_path(frames, threshold, gate_db, fmax)
+local function track_path(frames, threshold, gate_db, ref, lo, hi)
   local peak = 0
   for _, f in ipairs(frames) do peak = math.max(peak, f[1]) end
   local gate = peak * 10 ^ (gate_db / 20)
-  local SWITCH, JUMP, LOW = 0.08, 0.6, 0.03
+  local SWITCH, JUMP, LOW, BASE = 0.16, 1.2, 0.08, 0.05
   local prev_cost, prev_f, back, states = { 0 }, { false }, {}, {}
   for i, fr in ipairs(frames) do
     local f, cost = { false }, { threshold }
     if fr[1] > gate then
       for k = 2, #fr, 2 do
-        f[#f + 1] = log2(fr[k])
-        cost[#cost + 1] = fr[k + 1] + LOW * log2(fmax / fr[k])
+        if fr[k] >= lo and fr[k] <= hi then
+          f[#f + 1] = log2(fr[k])
+          cost[#cost + 1] = fr[k + 1] + BASE + LOW * log2(ref / fr[k])
+        end
       end
     else
       cost[1] = 0
@@ -218,11 +239,22 @@ local function track_path(frames, threshold, gate_db, fmax)
     if st[i] then
       local j = i
       while st[j + 1] do j = j + 1 end
-      if j - i + 1 < 4 then for q = i, j do st[q] = false end end
+      if (j - i + 1) * HOP_S < 0.04 then for q = i, j do st[q] = false end end
       i = j + 1
     else i = i + 1 end
   end
   return st
+end
+
+-- Range and usual pitch of a voice, from a first pass: the bulk of its frames, with room for
+-- expressive rises and falls but not for an octave error.
+local function voice_range(st)
+  local v = {}
+  for _, x in ipairs(st) do if x then v[#v + 1] = x end end
+  if #v < 20 then return opt.fmin, opt.fmax end
+  table.sort(v)
+  local q10, q90 = v[math.ceil(#v * 0.1)], v[math.ceil(#v * 0.9)]
+  return math.max(opt.fmin, hz_of(q10 - 6)), math.min(opt.fmax, hz_of(q90 + 8)), hz_of(v[math.ceil(#v * 0.5)])
 end
 
 -- Gaussian smoothing (no delay), ms = standard deviation.
@@ -319,6 +351,9 @@ for k = 0, 25 do
   local f = 45 * 2 ^ (k / 3)
   BANDS[k + 1] = { math.max(1, math.floor(f / 2 ^ 0.5 / BIN + 0.5)), math.min(FBINS - 1, math.floor(f * 2 ^ 0.5 / BIN + 0.5)) }
 end
+local BAND_HZ = {}
+for k = 1, #BANDS do BAND_HZ[k] = 45 * 2 ^ ((k - 1) / 3) end
+local RANGE = 45 -- dB below the strongest band: noise, ignored
 -- Cutoffs tried, every 1/4 octave (log2 Hz); the first one is "open".
 local LP_GRID, HP_GRID = { LP_OPEN }, { HP_OPEN }
 for k = 0, 26 do LP_GRID[#LP_GRID + 1] = log2(14000) - k / 4 end
@@ -334,15 +369,19 @@ local function spectrum(x, count)
   local win, buf, half = {}, reaper.new_array(FN), FN // 2
   for i = 1, FN do win[i] = (0.5 - 0.5 * math.cos(2 * math.pi * (i - 0.5) / FN)) * 2 / FN end
   local avg, bands, seg, cum = {}, {}, {}, { [0] = 0 }
+  local frames = 0
   for b = 1, FBINS - 1 do avg[b] = 0 end
   local yieldable = coroutine.isyieldable()
   for fr = 1, count do
+    if fr % 2 == 0 then bands[fr] = bands[fr - 1] goto continue end -- every 10 ms is enough
+    do
     local o = math.floor((fr - 1) * HOP_S * FSR + 0.5) - half
     for i = 1, FN do seg[i] = (x[o + i] or 0) * win[i] end
     buf.copy(seg)
     buf.fft_real(FN, true)
     local t = buf.table(1, FN)
     local c = 0
+    frames = frames + 1
     for b = 1, FBINS - 1 do
       local re, im = t[2 * b + 1], t[2 * b + 2]
       local pw = re * re + im * im
@@ -351,16 +390,16 @@ local function spectrum(x, count)
       cum[b] = c
     end
     bands[fr] = band_levels(cum, {})
-    if yieldable and fr % 16 == 0 then coroutine.yield(fr / count) end
+    if yieldable and fr % 16 == 1 then coroutine.yield(fr / count) end
+    end
+    ::continue::
   end
-  for b = 1, FBINS - 1 do avg[b] = avg[b] / count end
+  for b = 1, FBINS - 1 do avg[b] = avg[b] / frames end
   return { bands = bands, avg = avg }
 end
 
--- For every reference frame: the LPF and HPF (12 dB/oct, log2 Hz) that bring the average spectrum
--- of the target closest to the frame, whatever the level. May yield.
-local function fit_filters(ref, tgt)
-  -- Spectrum of the target through every pair of filters.
+-- Average spectrum of the target through every pair of filters (12 dB/oct): model[lp][hp][band]. May yield.
+local function filter_model(tgt)
   local model, cum = {}, { [0] = 0 }
   for l, lc in ipairs(LP_GRID) do
     model[l] = {}
@@ -379,7 +418,14 @@ local function fit_filters(ref, tgt)
     end
     if coroutine.isyieldable() then coroutine.yield(l / #LP_GRID) end
   end
-  local nb, RANGE = #BANDS, 45 -- dB below the strongest band: noise, ignored
+  return model
+end
+
+-- For every reference frame: the LPF and HPF (log2 Hz) that bring the average spectrum of the target
+-- closest to the frame, whatever the level. May yield.
+local function fit_filters(ref, tgt)
+  local model = filter_model(tgt)
+  local nb = #BANDS
   local function err(frame, l, h)
     local m = model[l][h]
     local g, n = 0, 0
@@ -397,6 +443,8 @@ local function fit_filters(ref, tgt)
   end
   local lp, hp = {}, {}
   for i, frame in ipairs(ref.bands) do
+    if frame == ref.bands[i - 1] then lp[i], hp[i] = lp[i - 1], hp[i - 1] goto continue end
+    do
     local l, h, best = 1, 1, err(frame, 1, 1)
     repeat -- one filter at a time until nothing improves
       local improved = false
@@ -410,9 +458,60 @@ local function fit_filters(ref, tgt)
       end
     until not improved
     lp[i], hp[i] = LP_GRID[l], HP_GRID[h]
-    if coroutine.isyieldable() and i % 8 == 0 then coroutine.yield(i / #ref.bands) end
+    if coroutine.isyieldable() and i % 8 == 1 then coroutine.yield(i / #ref.bands) end
+    end
+    ::continue::
   end
-  return { ref = ref, lp = lp, hp = hp }
+  return { lp = lp, hp = hp, avg = model[1][1] }
+end
+
+-- Same as fit_filters, but compares each frame of the target with the frame of the reference heard
+-- at the same moment. index(i) = reference frame for target frame i. May yield.
+local function fit_moments(ref, tgt, index)
+  local nb, m, best_l, best_h = #BANDS, {}, {}, {}
+  local model = filter_model(tgt)
+  local dry = model[1][1]
+  local function err(frame, floor_r, own, l, h)
+    local wet, mx = model[l][h], -1e9
+    for b = 1, nb do
+      m[b] = own[b] + wet[b] - dry[b]
+      if m[b] > mx then mx = m[b] end
+    end
+    local g, n = 0, 0
+    for b = 1, nb do
+      if m[b] > mx - 20 then g, n = g + math.max(frame[b], floor_r) - m[b], n + 1 end
+    end
+    g = g / n
+    local floor, e = mx - RANGE, 0
+    for b = 1, nb do
+      local d = math.max(frame[b] - g, floor) - math.max(m[b], floor)
+      e = e + (d < 0 and -d or d)
+    end
+    return e / nb + 0.03 * (l + h) + (l > 1 and 0.1 or 0) + (h > 1 and 0.1 or 0)
+  end
+  for i, own in ipairs(tgt.bands) do
+    local frame = ref.bands[index(i)]
+    if not frame then best_l[i], best_h[i] = false, false
+    elseif i % 2 == 0 then best_l[i], best_h[i] = best_l[i - 1], best_h[i - 1]
+    else
+      local fl = math.max(table.unpack(frame)) - RANGE
+      local l, h, best = 1, 1, err(frame, fl, own, 1, 1)
+      repeat
+        local improved = false
+        for k = 1, #LP_GRID do
+          local e = err(frame, fl, own, k, h)
+          if e < best - 1e-9 then best, l, improved = e, k, true end
+        end
+        for k = 1, #HP_GRID do
+          local e = err(frame, fl, own, l, k)
+          if e < best - 1e-9 then best, h, improved = e, k, true end
+        end
+      until not improved
+      best_l[i], best_h[i] = LP_GRID[l], HP_GRID[h]
+      if coroutine.isyieldable() and i % 8 == 1 then coroutine.yield(i / #tgt.bands) end
+    end
+  end
+  return { lp = best_l, hp = best_h, moment = true }
 end
 
 ---------------------------------------------------------------------------
@@ -442,7 +541,7 @@ local function item_key(v)
   return table.concat(key, "|")
 end
 
-local function need_spectrum() return opt.do_lpf or opt.do_hpf end
+local function need_spectrum() return opt.do_lpf or opt.do_hpf or opt.do_eq end
 
 local function is_stale(v)
   return v.key ~= item_key(v) or need_spectrum() and not v.spec
@@ -468,19 +567,19 @@ local function analyse(v)
   v.key, v.len, v.frames, v.spec, v.ckey = v.read_key, v.read_len, frames, spec, nil
 end
 
--- Filter fit of one target, kept until one of the two items changes. May yield.
-local function fit_target(src, tgt)
-  if not need_spectrum() or tgt.fit and tgt.fit.ref == src.spec and tgt.fit.tgt == tgt.spec then return end
-  tgt.fit = fit_filters(src.spec, tgt.spec)
-  tgt.fit.tgt = tgt.spec
-end
-
 -- The fast part, redone when a setting changes.
 local function refresh(v)
-  local ck = table.concat({ opt.threshold, opt.gate_db, opt.smooth_ms, opt.vol_smooth, tostring(v.frames) }, "|")
+  local ck = table.concat({ opt.threshold, opt.gate_db, opt.smooth_ms, opt.vol_smooth,
+    tostring(opt.auto_range), tostring(v.frames) }, "|")
   if v.ckey == ck then return end
   v.ckey = ck
-  v.st = track_path(v.frames, opt.threshold, opt.gate_db, opt.fmax)
+  v.lo, v.hi = opt.fmin, opt.fmax
+  local ref = math.sqrt(v.lo * v.hi)
+  v.st = track_path(v.frames, opt.threshold, opt.gate_db, ref, v.lo, v.hi)
+  if opt.auto_range then
+    v.lo, v.hi, ref = voice_range(v.st)
+    if ref then v.st = track_path(v.frames, opt.threshold, opt.gate_db, ref, v.lo, v.hi) end
+  end
   v.contour, v.mean, v.first, v.last = make_contour(v.st, opt.smooth_ms)
   -- Level in dB around the average of the sounding parts, silences held at the gate.
   local peak, sum, n = 0, 0, 0
@@ -507,9 +606,8 @@ local function valid(v)
     and reaper.ValidatePtr2(0, v.take, "MediaItem_Take*") and reaper.GetActiveTake(v.item) == v.take
 end
 
--- Time in the reference item matching time t of the target item.
-local function source_time(src, tgt, t)
-  t = t - opt.nudge_ms / 1000
+-- Time in the reference item heard together with time t of the target item.
+local function aligned_time(src, tgt, t)
   if opt.align == 1 then
     return t + reaper.GetMediaItemInfo_Value(tgt.item, "D_POSITION")
              - reaper.GetMediaItemInfo_Value(src.item, "D_POSITION")
@@ -519,6 +617,34 @@ local function source_time(src, tgt, t)
     if t1 > t0 then return s0 + (t - t0) * (s1 - s0) / (t1 - t0) end
   end
   return t
+end
+
+-- Same, for a curve written at time t of the target item: includes the curve timing.
+local function source_time(src, tgt, t) return aligned_time(src, tgt, t - opt.nudge_ms / 1000) end
+
+-- What a filter fit depends on. Both voices must be refreshed.
+local function fit_key(src, tgt)
+  local key = tostring(src.spec) .. tostring(tgt.spec) .. tostring(opt.tone_match)
+  if not opt.tone_match then return key end
+  return ("%s %.4f %.4f"):format(key, aligned_time(src, tgt, 0), aligned_time(src, tgt, 1))
+end
+
+-- Filter fit of one target, kept until something it depends on changes. May yield.
+local function fit_target(src, tgt)
+  if not need_spectrum() then return end
+  refresh(src)
+  refresh(tgt)
+  local key = fit_key(src, tgt)
+  if tgt.fit and tgt.fit.key == key then return end
+  local fit
+  if opt.tone_match then
+    local t0, t1 = aligned_time(src, tgt, 0), aligned_time(src, tgt, 1)
+    fit = fit_moments(src.spec, tgt.spec, function(i)
+      return math.floor((t0 + (t1 - t0) * (i - 1) * HOP_S) / HOP_S + 1.5)
+    end)
+  else fit = fit_filters(src.spec, tgt.spec) end
+  fit.key = key
+  tgt.fit = fit
 end
 
 -- Nil if the pair can be used with the current alignment, else an error.
@@ -572,23 +698,137 @@ end
 local function filter_curve(src, tgt, which)
   local fit = tgt.fit
   if not fit then return nil, "The filters are not analysed yet." end
-  local ck = opt.filt_smooth .. "|" .. src.ckey
+  local ck = table.concat({ opt.filt_smooth, opt.lp_min, opt.hp_max, src.ckey, tgt.ckey }, "|")
   if fit.ckey ~= ck then
     fit.ckey = ck
     for _, k in ipairs({ "lp", "hp" }) do
       local c = {}
-      for i, v in ipairs(fit[k]) do c[i] = src.sounding[i] and v end
+      for i, v in ipairs(fit[k]) do
+        if fit.moment then
+          local q = math.floor(aligned_time(src, tgt, (i - 1) * HOP_S) / HOP_S + 1.5)
+          c[i] = tgt.sounding[i] and src.sounding[q] and v or false
+        else c[i] = src.sounding[i] and v end
+        -- Limited before the smoothing: a stray value must not pull its neighbours.
+        if c[i] then c[i] = k == "lp" and math.max(c[i], log2(opt.lp_min)) or k == "hp" and math.min(c[i], log2(opt.hp_max)) end
+      end
       fit[k .. "_c"] = make_contour(c, opt.filt_smooth)
     end
   end
   local c, open = fit[which .. "_c"], which == "lp" and LP_OPEN or HP_OPEN
-  if not c then return nil, "The reference item is silent." end
-  return build_curve(src, tgt, function(ts)
+  if not c then return nil, "The reference and the target are never heard together." end
+  return build_curve(src, tgt, function(ts, t)
     if ts < 0 or ts > src.len then return open end
+    if fit.moment then ts = t - opt.nudge_ms / 1000 end -- that contour runs on the target's time
     local v = open + (sample_at(c, ts) - open) * opt.filt_pct / 100
     if which == "lp" then return clamp(v, log2(opt.lp_min), open) end
     return clamp(v, open, log2(opt.hp_max))
   end)
+end
+
+-- Response of a bell in octave-wide bands, per dB of gain. Pro-Q 4 shows sqrt(2) times the Q of the
+-- usual peaking filter.
+local EQ_Q = 0.7
+local function bell_shape(hz)
+  local out, A, q = {}, 10 ^ (6 / 40), EQ_Q / 2 ^ 0.5
+  for b, f in ipairs(BAND_HZ) do
+    local sum = 0
+    for k = -2, 2 do
+      local w = f * 2 ^ (k / 5) / hz
+      local a = (1 - w * w) ^ 2
+      sum = sum + 10 * math.log((a + (w * A / q) ^ 2) / (a + (w / (A * q)) ^ 2), 10)
+    end
+    out[b] = sum / 5 / 6
+  end
+  return out
+end
+
+-- Solves the symmetric system m x = v (modified in place).
+local function solve(m, v)
+  local n = #v
+  for i = 1, n do
+    for j = i + 1, n do
+      local k = m[j][i] / m[i][i]
+      for c = i, n do m[j][c] = m[j][c] - k * m[i][c] end
+      v[j] = v[j] - k * v[i]
+    end
+  end
+  for i = n, 1, -1 do
+    for c = i + 1, n do v[i] = v[i] - m[i][c] * v[c] end
+    v[i] = v[i] / m[i][i]
+  end
+  return v
+end
+
+-- Gains in dB of the three fixed bands: { points, points, points }; or nil, error.
+-- At each moment, least squares on the difference between the spectra of the reference and of the
+-- target heard through its LPF and HPF, whatever the level.
+local function eq_curves(src, tgt)
+  if not (tgt.fit and src.spec and tgt.spec) then return nil, "The spectrum is not analysed yet." end
+  local err = pair_error(src, tgt)
+  if err then return nil, err end
+  local key = { src.ckey, tgt.ckey, tgt.fit.key, aligned_time(src, tgt, 0), aligned_time(src, tgt, 1) }
+  for _, k in ipairs({ "eq_pct", "eq_smooth", "eq_f1", "eq_f2", "eq_f3", "eq_r1", "eq_r2", "eq_r3", "nudge_ms",
+    "do_lpf", "do_hpf", "filt_pct", "filt_smooth", "lp_min", "hp_max" }) do key[#key + 1] = tostring(opt[k]) end
+  key = table.concat(key, "|")
+  if tgt.eq and tgt.eq.key == key then return tgt.eq end
+  local nudge = opt.nudge_ms / 1000
+  local function values(pts)
+    local v = {}
+    for i, p in ipairs(pts or {}) do v[i] = p[2] end
+    return pts and v
+  end
+  local lp = values(opt.do_lpf and filter_curve(src, tgt, "lp"))
+  local hp = values(opt.do_hpf and filter_curve(src, tgt, "hp"))
+  local nb, basis = #BANDS, {}
+  do
+    local s1, s2, s3 = bell_shape(opt.eq_f1), bell_shape(opt.eq_f2), bell_shape(opt.eq_f3)
+    for b = 1, nb do basis[b] = { s1[b], s2[b], s3[b], 1 } end -- 1 = level, not transferred
+  end
+  local gains, h = { {}, {}, {} }, {}
+  local function fit_frame(ref, own, t)
+    local fl, fh = lp and 2 ^ sample_at(lp, t + nudge), hp and 2 ^ sample_at(hp, t + nudge)
+    local hmax, rmax = -1e9, math.max(table.unpack(ref))
+    for b = 1, nb do
+      h[b] = own[b]
+      if fl then h[b] = h[b] - 10 * math.log(1 + (BAND_HZ[b] / fl) ^ 4, 10) end
+      if fh then h[b] = h[b] - 10 * math.log(1 + (fh / BAND_HZ[b]) ^ 4, 10) end
+      hmax = math.max(hmax, h[b])
+    end
+    local m, v = {}, { 0, 0, 0, 0 }
+    for a = 1, 4 do m[a] = { 0, 0, 0, 0 } end
+    for b = 1, nb do
+      -- Bands that are weak in both sounds count less, bands that are noise in both do not count.
+      local x, y = ref[b] - rmax + RANGE, h[b] - hmax + RANGE
+      local w = clamp(math.max(x, y) / (RANGE / 2), 0, 1)
+      local d, B = math.max(x, 0) - math.max(y, 0), basis[b]
+      for a = 1, 4 do
+        v[a] = v[a] + w * B[a] * d
+        for c = 1, 4 do m[a][c] = m[a][c] + w * B[a] * B[c] end
+      end
+    end
+    for a = 1, 3 do m[a][a] = m[a][a] + 0.3 end -- no large gains that cancel each other
+    return solve(m, v)
+  end
+  local last = false
+  for i = 1, #tgt.spec.bands do
+    if i % 2 == 1 then -- the spectrum changes every 10 ms
+      local t = (i - 1) * HOP_S
+      local q = math.floor(aligned_time(src, tgt, t) / HOP_S + 1.5)
+      local ref, own = src.spec.bands[q], tgt.fit.avg or tgt.spec.bands[i]
+      last = ref and src.sounding[q] and (tgt.fit.avg or tgt.sounding[i]) and fit_frame(ref, own, t) or false
+    end
+    for k = 1, 3 do gains[k][i] = last and last[k] end
+  end
+  local eq = { key = key }
+  for k = 1, 3 do
+    local c, lim = make_contour(gains[k], opt.eq_smooth), opt["eq_r" .. k]
+    eq[k] = build_curve(src, tgt, function(ts, t)
+      if not c or ts < 0 or ts > src.len then return 0 end
+      return clamp(sample_at(c, t - nudge) * opt.eq_pct / 100, -lim, lim)
+    end)
+  end
+  tgt.eq = eq
+  return eq
 end
 
 ---------------------------------------------------------------------------
@@ -729,7 +969,7 @@ local function clip_points(pts, lo, hi)
   return out, clipped
 end
 
-local VOL_TOL, FILT_TOL = 0.4, 0.06 -- envelope simplification: dB, octaves
+local VOL_TOL, FILT_TOL, EQ_TOL = 0.4, 0.06, 0.3 -- envelope simplification: dB, octaves, dB
 
 -- The writers return number of points, number of clipped frames; or nil, error.
 local function replace_take_points(tgt, env, pts, value)
@@ -764,45 +1004,129 @@ local function write_take_volume(tgt, pts)
   return #clean, 0
 end
 
--- The ReaEQ that receives the filter curves. Bands 1 and 2 become HPF and LPF, the rest is off.
-local EQ_NAME = "Contour Filters"
-local EQ_HP, EQ_LP = 0, 3 -- frequency parameters
-local function filter_eq(track)
-  for i = 0, reaper.TrackFX_GetCount(track) - 1 do
-    local _, n = reaper.TrackFX_GetNamedConfigParm(track, i, "renamed_name")
-    if n == EQ_NAME then return i end
-  end
-  local fx = reaper.TrackFX_AddByName(track, "ReaEQ (Cockos)", false, -1)
-  if fx < 0 then return nil, "ReaEQ was not found." end
-  local function set(k, v) reaper.TrackFX_SetNamedConfigParm(track, fx, k, v) end
-  set("renamed_name", EQ_NAME)
-  set("BANDTYPE0", "4") -- high pass
-  set("BANDTYPE1", "3") -- low pass
-  for b = 2, 4 do set("BANDENABLED" .. b, "0") end
-  local _, a = reaper.TrackFX_GetParamName(track, fx, EQ_HP)
-  local _, b = reaper.TrackFX_GetParamName(track, fx, EQ_LP)
-  if not (a:find("High Pass") and b:find("Low Pass")) then
-    reaper.TrackFX_Delete(track, fx)
-    return nil, "ReaEQ could not be set up (unexpected version)."
-  end
-  for _, q in ipairs({ EQ_HP + 2, EQ_LP + 2 }) do
-    reaper.TrackFX_SetParamNormalized(track, fx, q, 1.9 / 4) -- 1.9 octaves: no resonance
-  end
-  reaper.TrackFX_SetParamNormalized(track, fx, EQ_HP, 0)
-  reaper.TrackFX_SetParamNormalized(track, fx, EQ_LP, 1)
-  return fx
-end
+-- The Pro-Q 4 that receives the filter curves: band 1 is the HPF, band 2 the LPF, bands 3 to 5 the
+-- dynamic EQ.
+local EQ_NAME, EQ_PLUGIN = "Contour Filters", "Pro-Q 4 (FabFilter)"
+local BAND = { hp = 0, lp = 23, 46, 69, 92 } -- first parameter of the band
+local USED, FREQ, GAIN, Q, SHAPE, SLOPE = 0, 2, 3, 4, 5, 6
+local EQ_LAG = 0.017 -- Pro-Q 4 glides to each new value over about 35 ms: write the curves earlier
+local SHAPE_OF = { hp = "Low Cut", lp = "High Cut" }
 
--- Law of a ReaEQ frequency parameter: { {normalized, log2 Hz}, ... }
-local function eq_map(track, fx, param)
+-- Law of a parameter: { {normalized, value}, ... }, value = log2 Hz, or as displayed if `plain`.
+local function eq_map(track, fx, param, plain)
   local map = {}
   for i = 0, 400 do
     local ok, txt = reaper.TrackFX_FormatParamValueNormalized(track, fx, param, i / 400, "")
-    local hz = ok and parse_number(txt)
-    if not hz or hz <= 0 then return nil, "ReaEQ does not display its frequencies." end
-    map[#map + 1] = { i / 400, log2(hz) }
+    local v = ok and parse_number(txt)
+    if not v or not plain and v <= 0 then return nil, "The EQ does not display its values." end
+    map[#map + 1] = { i / 400, plain and v or log2(v) }
   end
   return map
+end
+
+-- A filter that is fully open goes to the end of the EQ's range, where it is inaudible.
+local function open_fully(v, which, map)
+  if which == "lp" and v >= LP_OPEN - 0.01 then return map[#map][2] end
+  if which == "hp" and v <= HP_OPEN + 0.01 then return map[1][2] end
+  return v
+end
+
+-- Sets a parameter to the choice displayed as `text`.
+local function set_choice(track, fx, param, text)
+  for i = 0, 200 do
+    local ok, txt = reaper.TrackFX_FormatParamValueNormalized(track, fx, param, i / 200, "")
+    if ok and txt == text then
+      reaper.TrackFX_SetParamNormalized(track, fx, param, i / 200)
+      return true
+    end
+  end
+  return false
+end
+
+-- Turns a band into a fully open 12 dB/oct cut.
+local function setup_band(track, fx, which)
+  local b = BAND[which]
+  local _, name = reaper.TrackFX_GetParamName(track, fx, b + FREQ)
+  if not name:find("Frequency") then return false end
+  local ok = set_choice(track, fx, b + SHAPE, SHAPE_OF[which]) and set_choice(track, fx, b + SLOPE, "12 dB/oct")
+  reaper.TrackFX_SetParamNormalized(track, fx, b + FREQ, which == "lp" and 1 or 0)
+  return ok
+end
+
+-- Turns a band into a bell at a fixed frequency.
+local function setup_bell(track, fx, k, freq_map)
+  local b = BAND[k]
+  local q_map = eq_map(track, fx, b + Q, true)
+  if not q_map or not set_choice(track, fx, b + SHAPE, "Bell") then return false end
+  reaper.TrackFX_SetParamNormalized(track, fx, b + FREQ, to_norm(freq_map, log2(opt["eq_f" .. k])))
+  reaper.TrackFX_SetParamNormalized(track, fx, b + Q, to_norm(q_map, EQ_Q))
+  return true
+end
+
+-- The same curve, `s` seconds earlier.
+local function advance(pts, s)
+  local v, out = {}, {}
+  for i, p in ipairs(pts) do v[i] = p[2] end
+  for i, p in ipairs(pts) do out[i] = { p[1], sample_at(v, p[1] + s) } end
+  return out
+end
+
+-- Versions 1.2 and 1.3 wrote to a ReaEQ: copies its curves to the Pro-Q 4 and takes its place.
+local function convert_reaeq(track, old, fx)
+  local map = eq_map(track, fx, BAND.lp + FREQ)
+  for which, param in pairs({ hp = 0, lp = 3 }) do
+    local from, law = reaper.GetFXEnvelope(track, old, param, false), eq_map(track, old, param)
+    if not (map and law) then return false end
+    if from and reaper.CountEnvelopePoints(from) > 0 then
+      local to = reaper.GetFXEnvelope(track, fx, BAND[which] + FREQ, true)
+      if not to then return false end
+      reaper.DeleteEnvelopePointRange(to, -1e6, 1e6)
+      for i = 0, reaper.CountEnvelopePoints(from) - 1 do
+        local _, t, v, shape, tension = reaper.GetEnvelopePoint(from, i)
+        local k = clamp(v, 0, 1) * (#law - 1)
+        local a = math.min(math.floor(k), #law - 2)
+        local hz = law[a + 1][2] + (law[a + 2][2] - law[a + 1][2]) * (k - a)
+        reaper.InsertEnvelopePoint(to, t, to_norm(map, open_fully(hz, which, map)), shape, tension, false, true)
+      end
+      reaper.Envelope_SortPoints(to)
+      for _, key in ipairs({ "ACTIVE", "VISIBLE" }) do
+        local _, v = reaper.GetSetEnvelopeInfo_String(from, key, "", false)
+        reaper.GetSetEnvelopeInfo_String(to, key, v, true)
+      end
+      reaper.TrackFX_SetParamNormalized(track, fx, BAND[which] + USED, 1)
+    end
+  end
+  reaper.TrackFX_Delete(track, old)
+  if fx - 1 ~= old then reaper.TrackFX_CopyToTrack(track, fx - 1, track, old, true) end
+  return true
+end
+
+-- Returns the index of the filter EQ of a track, added if needed; or nil, error.
+local function filter_eq(track)
+  local old
+  for i = 0, reaper.TrackFX_GetCount(track) - 1 do
+    local _, n = reaper.TrackFX_GetNamedConfigParm(track, i, "renamed_name")
+    if n == EQ_NAME then
+      local _, plugin = reaper.TrackFX_GetNamedConfigParm(track, i, "original_name")
+      if plugin:find(EQ_PLUGIN, 1, true) then return i end
+      if plugin:find("ReaEQ", 1, true) then old = old or i end
+    end
+  end
+  local fx = reaper.TrackFX_AddByName(track, EQ_PLUGIN, false, -1)
+  if fx < 0 then return nil, "FabFilter Pro-Q 4 was not found: install it, or untick Low-pass, High-pass and 3-band EQ." end
+  reaper.TrackFX_SetNamedConfigParm(track, fx, "renamed_name", EQ_NAME)
+  if not (setup_band(track, fx, "hp") and setup_band(track, fx, "lp")) then
+    reaper.TrackFX_Delete(track, fx)
+    return nil, "Pro-Q 4 could not be set up (unexpected version)."
+  end
+  if old then
+    if not convert_reaeq(track, old, fx) then
+      reaper.TrackFX_Delete(track, fx)
+      return nil, "The curves of the previous ReaEQ could not be converted."
+    end
+    return old
+  end
+  return fx
 end
 
 local function write_fx_envelope(tgt, pts, fx, param, map, tol)
@@ -831,7 +1155,7 @@ end
 
 -- fxsel = { fx = index, param = index } for plugin output. Returns ok, message.
 local function apply(src, tgts, fxsel)
-  if not (opt.do_pitch or opt.do_volume or opt.do_lpf or opt.do_hpf) then
+  if not (opt.do_pitch or opt.do_volume or opt.do_lpf or opt.do_hpf or opt.do_eq) then
     return false, "Tick at least one curve to transfer."
   end
   local jobs = {}
@@ -860,10 +1184,14 @@ local function apply(src, tgts, fxsel)
         if err then return false, err end
       end
     end
+    if opt.do_eq then
+      j.eq, err = eq_curves(src, tgt)
+      if err then return false, err end
+    end
     jobs[#jobs + 1] = j
   end
 
-  local counts, clipped, err = { 0, 0, 0, 0 }, 0, nil
+  local counts, clipped, err = { 0, 0, 0, 0, 0 }, 0, nil
   local function done(k, n, c)
     if not n then err = err or c return end
     counts[k], clipped = counts[k] + n, clipped + c
@@ -871,21 +1199,33 @@ local function apply(src, tgts, fxsel)
   reaper.Undo_BeginBlock()
   reaper.PreventUIRefresh(1)
   for _, j in ipairs(jobs) do
+    if j.lp or j.hp or j.eq then -- first: the only step that depends on an installed plugin
+      local track = reaper.GetMediaItemTrack(j.tgt.item)
+      local fx, e = filter_eq(track)
+      local map
+      if fx then map, e = eq_map(track, fx, BAND.lp + FREQ) end
+      if not map then err = e break end
+      for k, which in ipairs({ "lp", "hp" }) do
+        if j[which] then
+          for _, p in ipairs(j[which]) do p[2] = open_fully(p[2], which, map) end
+          done(2 + k, write_fx_envelope(j.tgt, advance(j[which], EQ_LAG), fx, BAND[which] + FREQ, map, FILT_TOL))
+          reaper.TrackFX_SetParamNormalized(track, fx, BAND[which] + USED, 1)
+        end
+      end
+      for k = 1, j.eq and 3 or 0 do
+        local gain_map = eq_map(track, fx, BAND[k] + GAIN, true)
+        if not gain_map or not setup_bell(track, fx, k, map) then
+          err = "Pro-Q 4 could not be set up (unexpected version)."
+          break
+        end
+        done(5, write_fx_envelope(j.tgt, advance(j.eq[k], EQ_LAG), fx, BAND[k] + GAIN, gain_map, EQ_TOL))
+        reaper.TrackFX_SetParamNormalized(track, fx, BAND[k] + USED, 1)
+      end
+    end
     if j.pitch and opt.output == 2 then
       done(1, write_fx_envelope(j.tgt, j.pitch, fxsel.fx, fxsel.param, j.map, opt.tolerance))
     elseif j.pitch then done(1, write_take_pitch(j.tgt, j.pitch)) end
     if j.volume then done(2, write_take_volume(j.tgt, j.volume)) end
-    if j.lp or j.hp then
-      local track = reaper.GetMediaItemTrack(j.tgt.item)
-      local fx, e = filter_eq(track)
-      local map
-      if fx then map, e = eq_map(track, fx, EQ_LP) end
-      if not map then done(3, nil, e)
-      else
-        if j.lp then done(3, write_fx_envelope(j.tgt, j.lp, fx, EQ_LP, map, FILT_TOL)) end
-        if j.hp then done(4, write_fx_envelope(j.tgt, j.hp, fx, EQ_HP, map, FILT_TOL)) end
-      end
-    end
     if err then break end
   end
   reaper.PreventUIRefresh(-1)
@@ -894,7 +1234,7 @@ local function apply(src, tgts, fxsel)
   reaper.Undo_EndBlock("Pitch Contour Transfer: write curves", -1)
   if err then return false, err end
   local parts = {}
-  for k, name in ipairs({ "pitch", "volume", "LPF", "HPF" }) do
+  for k, name in ipairs({ "pitch", "volume", "LPF", "HPF", "EQ" }) do
     if counts[k] > 0 then parts[#parts + 1] = name .. " " .. counts[k] end
   end
   local msg = ("Points written on %d item(s): %s."):format(#jobs, table.concat(parts, ", "))
@@ -909,7 +1249,7 @@ end
 -- Test hook: lets another script load the functions without the window.
 if PITCH_CONTOUR_TEST then
   return { opt = opt, DEFAULTS = DEFAULTS, new_voice = new_voice, analyse = analyse, refresh = refresh,
-    shift_curve = shift_curve, volume_curve = volume_curve, filter_curve = filter_curve, fit_target = fit_target,
+    shift_curve = shift_curve, volume_curve = volume_curve, filter_curve = filter_curve, eq_curves = eq_curves, fit_target = fit_target,
     without_envelopes = without_envelopes, apply = apply, calibrate = calibrate, guess_param = guess_param,
     hz_of = hz_of, st_of = st_of, HOP_S = HOP_S, simplify = simplify }
 end
@@ -931,6 +1271,7 @@ local job, progress = nil, 0
 local apply_when_ready = false
 local status, status_ok = "Select the reference and the target item(s) together, then click Transfer selected items (reference = top track, or leftmost).", true
 local COL_VOICE, COL_ROBOT, COL_SHIFT, COL_HPF = 0x59BFFFFF, 0x9A9A9AFF, 0xFFA633FF, 0x7FD36BFF
+local COL_EQ3 = 0xD98CFFFF
 
 local function set_status(ok, msg) status_ok, status = ok, msg end
 
@@ -998,7 +1339,13 @@ local function ready()
   if job or not source or #targets == 0 then return false end
   for _, v in ipairs(all_voices()) do if not v.frames then return false end end
   if need_spectrum() then
-    for _, t in ipairs(targets) do if not t.fit or t.fit.ref ~= source.spec then return false end end
+    if not source.spec then return false end
+    for _, t in ipairs(targets) do
+      if not (t.spec and t.fit) then return false end
+      refresh(source)
+      refresh(t)
+      if t.fit.key ~= fit_key(source, t) then return false end
+    end
   end
   return true
 end
@@ -1063,7 +1410,7 @@ local function combo(label, current, names, width)
   return picked
 end
 
-local view = 1 -- tab shown: 1 pitch, 2 volume, 3 filters
+local view = 1 -- tab shown: 1 pitch, 2 volume, 3 filters, 4 EQ
 
 -- What the graph shows for the current tab: scale, grid and curves.
 local function graph_data(tgt)
@@ -1088,7 +1435,18 @@ local function graph_data(tgt)
       ref = function(i) return source.level[i] end, own = function(i) return tgt.level[i] end,
       legend = { "Reference level", "Target level", "Gain to write" } }
   end
-  if not tgt.fit then return nil, "Tick Low-pass or High-pass to analyse the filters." end
+  if not tgt.fit then return nil, "Tick Low-pass, High-pass or 3-band EQ to analyse the spectrum." end
+  if view == 4 then
+    local eq, err = eq_curves(source, tgt)
+    if not eq then return nil, err end
+    local span, grid, legend = math.max(opt.eq_r1, opt.eq_r2, opt.eq_r3, 3) + 1, {}, {}
+    for g = -18, 18, 6 do grid[#grid + 1] = { g, ("%+d dB"):format(g) } end
+    for k, name in ipairs({ "Low", "Mid", "High" }) do
+      legend[k + 2] = ("%s %.0f Hz"):format(name, opt["eq_f" .. k])
+    end
+    return { lo = -span, hi = span, grid = grid, legend = legend, ref = function() end,
+      curves = { { eq[1], EQ_TOL, COL_SHIFT }, { eq[2], EQ_TOL, COL_HPF }, { eq[3], EQ_TOL, COL_EQ3 } } }
+  end
   local lp, err = filter_curve(source, tgt, "lp")
   local hp = lp and filter_curve(source, tgt, "hp")
   if not hp then return nil, err end
@@ -1097,8 +1455,8 @@ local function graph_data(tgt)
   if opt.do_lpf then curves[#curves + 1] = { lp, FILT_TOL, COL_SHIFT } end
   if opt.do_hpf then curves[#curves + 1] = { hp, FILT_TOL, COL_HPF } end
   return { lo = HP_OPEN - 0.2, hi = LP_OPEN + 0.2, grid = grid, curves = curves,
-    ref = function(i) return opt.do_lpf and source.sounding[i] and tgt.fit.lp[i] end,
-    ref2 = function(i) return opt.do_hpf and source.sounding[i] and tgt.fit.hp[i] end,
+    ref = function(q, i) return opt.do_lpf and source.sounding[q] and tgt.fit.lp[tgt.fit.moment and i or q] end,
+    ref2 = function(q, i) return opt.do_hpf and source.sounding[q] and tgt.fit.hp[tgt.fit.moment and i or q] end,
     legend = { "Measured cutoffs", nil, "Low-pass to write", "High-pass to write" } }
 end
 
@@ -1135,8 +1493,8 @@ local function draw_graph()
     local q = math.floor(source_time(source, tgt, t) / HOP_S + 1.5)
     if d.own then dot(t, d.own(i), COL_ROBOT) end
     if source.frames[q] then
-      dot(t, d.ref(q), COL_VOICE)
-      if d.ref2 then dot(t, d.ref2(q), COL_VOICE) end
+      dot(t, d.ref(q, i), COL_VOICE)
+      if d.ref2 then dot(t, d.ref2(q, i), COL_VOICE) end
     end
   end
   for _, c in ipairs(d.curves) do
@@ -1146,7 +1504,7 @@ local function draw_graph()
     end
   end
   local first = true
-  for i, col in ipairs({ COL_VOICE, COL_ROBOT, COL_SHIFT, COL_HPF }) do
+  for i, col in ipairs({ COL_VOICE, COL_ROBOT, COL_SHIFT, COL_HPF, COL_EQ3 }) do
     if d.legend[i] then
       if not first then ImGui.SameLine(ctx) end
       first = false
@@ -1251,15 +1609,30 @@ local function draw()
     ch = ch or c
     return c
   end
+  local function compare_choice() -- shared by the filters and the EQ
+    ImGui.AlignTextToFramePadding(ctx)
+    ImGui.Text(ctx, "Compare with the target's:")
+    ImGui.SameLine(ctx)
+    if ImGui.RadioButton(ctx, "same moment", opt.tone_match) then opt.tone_match, ch = true, true end
+    if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Best when both say the same line with the same rhythm.\nApplies to the filters and the EQ.") end
+    ImGui.SameLine(ctx)
+    if ImGui.RadioButton(ctx, "average tone", not opt.tone_match) then opt.tone_match, ch = false, true end
+    if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Adds the tone changes of the reference to those of the target.\nFor different lines or rhythms. Applies to the filters and the EQ.") end
+  end
   ImGui.AlignTextToFramePadding(ctx)
   ImGui.Text(ctx, "Transfer:")
   ImGui.SameLine(ctx) C("Pitch", "do_pitch")
   ImGui.SameLine(ctx) C("Volume", "do_volume")
   ImGui.SameLine(ctx)
-  local f1 = C("Low-pass", "do_lpf")
+  C("Low-pass", "do_lpf")
   ImGui.SameLine(ctx)
-  local f2 = C("High-pass", "do_hpf")
-  if f1 or f2 then start_job() end
+  C("High-pass", "do_hpf")
+  ImGui.SameLine(ctx)
+  C("3-band EQ", "do_eq")
+  -- A setting or an item position changed: fit again.
+  if source and source.frames and targets[1] and not job and not ImGui.IsAnyItemActive(ctx) and not ready() then
+    start_job()
+  end
 
   draw_graph()
   if job then ImGui.ProgressBar(ctx, progress) end
@@ -1282,6 +1655,14 @@ local function draw()
       S("Highest pitch", "fmax", 201, 1000, "%.0f Hz")
       range_changed = ImGui.IsItemDeactivatedAfterEdit(ctx) or range_changed
       if range_changed then start_job() end
+      C("Automatic range", "auto_range")
+      if ImGui.IsItemHovered(ctx) then
+        ImGui.SetTooltip(ctx, "Finds the range each voice really uses, between the two limits above, then searches only there.\nAvoids octave errors. Turn it off if an extreme rise or fall is missed.")
+      end
+      if opt.auto_range and source and source.lo then
+        ImGui.SameLine(ctx)
+        ImGui.TextDisabled(ctx, ("reference: %.0f-%.0f Hz"):format(source.lo, source.hi))
+      end
       ImGui.SeparatorText(ctx, "Write to")
       if ImGui.RadioButton(ctx, "Take pitch envelope", opt.output == 1) then opt.output, ch = 1, true end
       ImGui.SameLine(ctx)
@@ -1309,7 +1690,20 @@ local function draw()
       S("Low-pass never below", "lp_min", 200, 10000, "%.0f Hz")
       S("High-pass never above", "hp_max", 50, 4000, "%.0f Hz", "High values follow the hiss of S and T sounds.")
       S("Smoothing##filt", "filt_smooth", 0, 500, "%.0f ms")
-      ImGui.TextDisabled(ctx, "Written to the ReaEQ \"Contour Filters\", added at the end of the target track's FX chain.")
+      compare_choice()
+      ImGui.TextDisabled(ctx, "Written to the Pro-Q 4 \"Contour Filters\", added at the end of the target track's FX chain.")
+      ImGui.EndTabItem(ctx)
+    end
+    if ImGui.BeginTabItem(ctx, "EQ##tab") then
+      view = 4
+      S("Amount##eq", "eq_pct", 0, 150, "%.0f %%", "100% = as close as three bands can get to the reference.")
+      for k, b in ipairs({ { "Low band", 80, 500 }, { "Mid band", 500, 2000 }, { "High band", 2000, 10000 } }) do
+        S(b[1], "eq_f" .. k, b[2], b[3], "%.0f Hz", "Fixed centre frequency; only the gain moves.")
+        S(b[1] .. " range", "eq_r" .. k, 0, 18, "+/- %.1f dB", "Largest boost or cut. 0 = band not used.")
+      end
+      S("Smoothing##eq", "eq_smooth", 0, 500, "%.0f ms", "Lower follows each sound, higher only the overall tone.")
+      compare_choice()
+      ImGui.TextDisabled(ctx, "Written to bands 3 to 5 of the Pro-Q 4 \"Contour Filters\" (gain only).")
       ImGui.EndTabItem(ctx)
     end
     ImGui.EndTabBar(ctx)

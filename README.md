@@ -152,7 +152,7 @@ Makes a robot voice follow the rises and falls of your own performance.
 
 ### Installation
 
-1. **Actions > Show action list > New action > Load ReaScript…** and pick `PitchContour_Transfer.lua`.
+1. ReaPack: search "Pitch Contour" and install. Or by hand: **Actions > Show action list > New action > Load ReaScript…** and pick `PitchContour_Transfer.lua`.
 2. ReaImGui: **Extensions > ReaPack > Browse packages**, "ReaImGui".
 
 ### Usage

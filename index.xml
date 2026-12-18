@@ -106,4 +106,12 @@
       </version>
     </reapack>
   </category>
+  <category name="Pitch">
+    <reapack name="PitchContour_Transfer.lua" type="script" desc="Pitch Contour Transfer (pitch, volume, filters and EQ of a reference voice -> target items)">
+      <version name="1.4" author="Jannots1">
+        <changelog><![CDATA[Initial release. Requires ReaImGui, and FabFilter Pro-Q 4 for the filters and EQ.]]></changelog>
+        <source main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/PitchContour_Transfer.lua</source>
+      </version>
+    </reapack>
+  </category>
 </index>

@@ -11,8 +11,10 @@ Le résultat est une estimation plausible, pas une restauration exacte.
 ## Principe
 1. Descendre le son (varispeed).
 2. Mesurer, bande par bande (bandes ERB), le niveau et le mouvement de l'aigu, étirés dans le temps.
-3. Remplir le trou avec de **vrais grains aigus de l'original**, gardés à leur hauteur d'origine et
-   calés sur ce mouvement. Rien n'est synthétisé.
+3. Remplir le trou **au-dessus de la fin du vrai contenu seulement**, avec l'aigu tiré du son
+   descendu lui-même : sa dernière bande encore présente, recopiée plus haut (principe SBR des
+   codecs). L'aigu garde ainsi les attaques et les craquements du corps. Son niveau suit la cible
+   bande par bande. Rien n'est synthétisé. (`--matiere grains` : ancienne méthode, grains de l'original.)
 4. Réglage `eclat` : 0 = prolonge la pente du son descendu (gros objet, « naturel ») ;
    100 = garde la brillance de l'original (« référence »).
 
@@ -28,7 +30,7 @@ Le résultat est une estimation plausible, pas une restauration exacte.
   10 s de stéréo à −24 en 7 s au lieu de 19 s. Un calcul des enveloppes par blocs (encore 2× plus
   rapide) a été écarté : il modifiait l'aigu ajouté (écart à −27…−30 dB).
 
-### Script REAPER (version 0.3)
+### Script REAPER (version 0.4)
 Sélectionner un ou plusieurs items audio, lancer l'action. Une boîte demande les demi-tons,
 le réglage Éclat et la variation. Le calcul tourne en arrière-plan (petite fenêtre de suivi, REAPER
 reste utilisable). Le rendu arrive sur une nouvelle piste « Éclat » sous la piste d'origine, à la même position.
@@ -59,7 +61,7 @@ Enregistrement 96 kHz « Squishing Soaked Cornflakes » (micro CO-100K) : de vra
 - Sur ce son, le réglage 100 est plus sombre que la vérité : ses ultrasons sont plus brillants que son
   aigu audible. « Brillance de l'original » ne veut donc pas toujours dire « plus brillant ».
 
-### v2 (actuelle)
+### v2
 1. Une seule pente pour tout le son (mesurée instant par instant, elle bruitait le mouvement).
 2. La pente prolongée ne monte jamais (au plus plate).
 3. Au-delà d'une octave au-dessus de la fin du contenu, l'aigu ajouté décroît de 12 dB/octave
@@ -75,6 +77,32 @@ Enregistrement 96 kHz « Squishing Soaked Cornflakes » (micro CO-100K) : de vra
 Reste : le mouvement suit moins bien qu'un exciter (corrélation 0,68 contre 0,69 à −24 et 0,77 à −12) ;
 bois encore trop brillant sur ESC-50 à −12.
 
+### v3 (actuelle, déc. 2026)
+Écoute de la v2 contre la vraie référence 96k : « noisy, fuzzy, crunchy, comme un bit crusher » et
+« aigu qui ne colle pas au son, comme posé à côté ». Causes trouvées et corrigées :
+1. **Matière** : les grains de l'original (16 ms, superposés) rendaient denses et bruités des
+   craquements nets. Mesure de netteté (kurtosis, cornflakes secs) : vérité 16 / 27 (−24 / −12),
+   v2 12,8 / 17,0, **v3 17,3 / 29,1**. L'aigu est maintenant tiré du son descendu (SBR).
+2. **Chevauchement** : la reconstruction commençait à 60 % de la fin du contenu et ajoutait de
+   l'artificiel par-dessus du vrai son déjà complet (+2 à +6 dB). Elle commence maintenant
+   exactement à la fin du vrai contenu.
+3. **Détection** de cette fin : plafonnée à 20 kHz avant ; maintenant cherchée au-dessus du
+   plancher (bruit, dither, coupure), jusqu'à 0,47 × la fréquence d'échantillonnage.
+
+| Éclat 30 | suit le vrai mouvement −24 / −12 | écart moyen −24 / −12 |
+|---|---|---|
+| CO-100K humide, v2 | 0,42 / 0,46 | 8,9 / 8,3 dB |
+| CO-100K humide, v3 | 0,60 / 0,64 | 7,9 / 7,0 dB |
+| CO-100K secs, v2 | 0,63 / 0,65 | 6,9 / 6,9 dB |
+| CO-100K secs, v3 | 0,78 / 0,82 | 5,8 / 5,3 dB |
+
+ESC-50 : aucune régression (Éclat 30 : 8,1 / 7,7 dB contre 8,5 / 7,8). Impact de pierre 192 kHz :
+au-delà de ~30 kHz l'original ne contient que du bruit de micro, référence fiable seulement
+jusqu'à ~7,5 kHz à −24.
+Reste : Éclat 30 encore un peu trop brillant (+3 à +6 dB) sur ces sons ; risque d'aigu métallique
+sur les sons à hauteur définie (la recopie ne respecte pas les rapports harmoniques ; variante
+possible : transposition à l'octave).
+
 ## Tests
 - `tests/test_esc50.py` : `ESC50=/chemin/vers/ESC-50/audio python tests/test_esc50.py`
   (14 sons du dépôt https://github.com/karolpiczak/ESC-50).
@@ -83,8 +111,9 @@ bois encore trop brillant sur ESC-50 à −12.
 
 ## Prochaines étapes
 1. Essayer le script REAPER sur un vrai projet (Mac) et remonter la console en cas d'erreur.
-2. Mouvement de l'aigu ajouté : rattraper l'exciter, surtout sur les transitoires et le bois.
-3. Séparer le réglage de brillance et la quantité de reconstruction.
+2. Écouter la v3 sur des sons à hauteur définie (voix, objets résonants) ; si métallique,
+   essayer la transposition harmonique.
+3. Revoir le réglage par défaut (Éclat 30 un peu trop brillant sur les sons testés).
 4. Vérifier au-dessus de 12 kHz avec un enregistrement 192 kHz.
 5. Comparer à AudioSR (licence MIT).
 6. Plus tard : mode restauration sans référence (sons ternes), même moteur.

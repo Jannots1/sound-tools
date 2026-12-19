@@ -1,10 +1,11 @@
 -- @description Éclat : descendre un son (varispeed) et reconstruire l'aigu perdu
 -- @author Jannots1
--- @version 0.3
+-- @version 0.4
 -- @noindex
--- @changelog 0.3 : couches séparées (son descendu + aigu seul, somme exacte) ; canaux calculés en parallèle.
+-- @changelog 0.4 : moteur eclat.py v3 (aigu tiré du son descendu, ajouté seulement au-dessus du vrai contenu).
+--   0.3 : couches séparées (son descendu + aigu seul, somme exacte) ; canaux calculés en parallèle.
 --   0.2 : propose d'installer numpy/scipy/soundfile si Python ne les a pas.
---   0.1 : première version (interface simple, traitement hors ligne par eclat.py v2).
+--   0.1 : première version (interface simple, traitement hors ligne par eclat.py).
 -- @about
 --   Pour chaque item audio sélectionné :
 --     1. demande les demi-tons (négatifs) et le réglage Éclat (0 à 100) ;

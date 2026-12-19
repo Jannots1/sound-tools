@@ -7,8 +7,11 @@ Usage : python eclat.py entree.wav sortie.wav --demi-tons -24 --eclat 40 [--grai
                                    leur somme vaut exactement le rendu ; le niveau de l'aigu se regle au fader
 eclat 0   = prolonge la pente naturelle du son descendu (gros objet)
 eclat 100 = retrouve l'equilibre aigu de l'original (meme brillance qu'avant le pitch)
-Version 2 : la pente prolongee ne monte jamais ; au-dela d'une octave au-dessus de la fin
-du contenu, l'aigu ajoute decroit de 12 dB par octave.
+        [--matiere corps|grains|melange]  d'ou vient l'aigu (defaut : corps)
+Version 3 : l'aigu est tire du son DESCENDU lui-meme (sa derniere bande, recopiee plus haut,
+principe SBR) : il garde les attaques et les craquements nets du corps. Il n'est ajoute
+qu'au-dessus de la fin du vrai contenu. La pente prolongee ne monte jamais ; au-dela d'une
+octave au-dessus de la fin du contenu, l'aigu ajoute decroit de 12 dB par octave.
 """
 import sys
 
@@ -60,13 +63,18 @@ def descend(x, r):
     return y[int(round(m*r)):int(round(m*r))+int(round(len(x)*r))]
 
 def plafond(x, sr):
-    """Frequence au-dessus de laquelle l'original ne contient plus rien d'utile."""
+    """Frequence ou s'arrete le vrai contenu de l'original.
+    Spectre moyen lisse ; on cherche, depuis le haut, le dernier point qui depasse nettement
+    le plancher (bruit, dither ou coupure du filtre anti-repliement)."""
     n = 4096; w = np.hanning(n)
     if len(x) < n: x = np.r_[x, np.zeros(n-len(x))]
     S = np.mean([np.abs(np.fft.rfft(x[i:i+n]*w))**2 for i in range(0, len(x)-n+1, n//2)], 0)
     f = np.fft.rfftfreq(n, 1/sr); D = 10*np.log10(lisse(S, 25)+1e-20)
-    ok = np.flatnonzero(D > D.max()-95)
-    return min(f[ok[-1]], 20000., sr*.47)
+    haut = f > sr*.25
+    plancher = D[haut].min() if haut.any() else D.min()        # bruit, dither ou fond de la coupure
+    seuil = min(max(plancher+10, D.max()-95), D.max()-20)
+    ok = np.flatnonzero(D > seuil)
+    return min(f[ok[-1]], sr*.47) if len(ok) else sr*.47
 
 def matiere(x, sr, r, N, f0, rng, L=.016, pas=.004, gigue=.018, essais=5):
     """Grains reels de l'original, a leur hauteur d'origine, poses au moment correspondant du son ralenti.
@@ -82,12 +90,34 @@ def matiere(x, sr, r, N, f0, rng, L=.016, pas=.004, gigue=.018, essais=5):
         out[t:t+len(g)] += g*w[:len(g)]
     return out[n//2:n//2+N]
 
-def reconstruit(x, sr, demi_tons, eclat, graine=0, infos=None):
+def corps(y, sr, trou, haut):
+    """Aigu tire du son DESCENDU lui-meme (principe SBR) : sa derniere bande encore presente,
+    recopiee plus haut par decalages de frequence successifs. Il herite des attaques et du
+    mouvement fin du corps. Decalage fait dans le domaine FFT : aucun repliement."""
+    a, b = trou*.5, trou*.95; w = b-a
+    src = bande(y, a, b, sr)
+    n = len(src); X = np.fft.rfft(src); out = np.zeros(n)
+    k = 1
+    while a+k*w < min(haut, sr*.48):
+        d = int(round(k*w*n/sr)); Y = np.zeros_like(X); Y[d:] = X[:len(X)-d]
+        out += np.fft.irfft(Y, n); k += 1
+    return out
+
+def reconstruit(x, sr, demi_tons, eclat, graine=0, infos=None, matiere_='corps'):
     r = 2**(-demi_tons/12); y = descend(x, r); N = len(y)
     haut = plafond(x, sr); trou = haut/r                    # fin du contenu apres descente
-    f0 = max(800., trou*.6)
+    f0 = max(800., trou)                                    # on ne reconstruit qu'au-dessus du vrai contenu
     nb = max(4, int(round((erb(haut)-erb(f0))/.9))); bd = ierb(np.linspace(erb(f0), erb(haut), nb+1))
-    M = matiere(x, sr, r, N, f0*.8, np.random.default_rng(graine))
+    mode = matiere_
+    if mode == 'grains':
+        M = matiere(x, sr, r, N, f0*.8, np.random.default_rng(graine))
+    else:
+        Mc = corps(y, sr, trou, haut)
+        if mode == 'corps': M = Mc
+        else:   # melange : texture de l'original + coherence du corps
+            Mg = matiere(x, sr, r, N, f0*.8, np.random.default_rng(graine)); beta = .5
+            hp = lambda z: np.sqrt((bande(z, trou, min(haut, sr*.47), sr)**2).mean())+1e-12
+            M = Mc/hp(Mc) + beta*Mg/hp(Mg)
     T = int(np.ceil(N/sr/HOP))
     # pente naturelle du son descendu, instant par instant
     bp = ierb(np.linspace(erb(trou/5), erb(trou*.85), 8)); fp = np.log2(np.sqrt(bp[1:]*bp[:-1]))
@@ -117,8 +147,8 @@ def reconstruit(x, sr, demi_tons, eclat, graine=0, infos=None):
     return y, H
 
 def _canal(job):
-    c, sr, st, ec, gr = job; i = {}
-    y, H = reconstruit(c, sr, st, ec, gr, i); return y, H, i
+    c, sr, st, ec, gr, mt = job; i = {}
+    y, H = reconstruit(c, sr, st, ec, gr, i, mt); return y, H, i
 
 def _ecrit(chemin, Y, sr, sous_type):
     tmp = chemin+'.part.wav'; sf.write(tmp, Y, sr, subtype=sous_type); os.replace(tmp, chemin)
@@ -131,6 +161,8 @@ def principal():
     p.add_argument('--debut', type=float, default=0., help="debut de l'extrait dans le fichier (s)")
     p.add_argument('--duree', type=float, default=0., help="duree de l'extrait (s) ; 0 = jusqu'a la fin")
     p.add_argument('--etat', help='fichier d etat (encours / ok / erreur) pour Reaper')
+    p.add_argument('--matiere', choices=['corps', 'grains', 'melange'], default='corps',
+                   help="d'ou vient l'aigu : corps = son descendu (defaut), grains = original, melange")
     p.add_argument('--couches', action='store_true', help='ecrit aussi le son descendu et l aigu seul (float 32 bits)')
     a = p.parse_args()
     if a.demi_tons >= 0: p.error('--demi-tons doit etre negatif')
@@ -140,7 +172,7 @@ def principal():
     X, sr = sf.read(a.entree, start=d, frames=n, always_2d=True)
     if len(X) < sr*.05: raise ValueError('extrait trop court (moins de 50 ms)')
     _etat(f'encours\ncalcul de {X.shape[1]} canal(aux)')
-    jobs = [(c, sr, a.demi_tons, a.eclat, a.graine) for c in X.T]
+    jobs = [(c, sr, a.demi_tons, a.eclat, a.graine, a.matiere) for c in X.T]
     if len(jobs) > 1:
         from concurrent.futures import ProcessPoolExecutor        # canaux en parallele : meme calcul
         with ProcessPoolExecutor(min(len(jobs), os.cpu_count() or 1)) as p: res = list(p.map(_canal, jobs))

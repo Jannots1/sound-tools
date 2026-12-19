@@ -1,8 +1,9 @@
 -- @description Éclat : descendre un son (varispeed) et reconstruire l'aigu perdu
 -- @author Jannots1
--- @version 0.1
+-- @version 0.2
 -- @noindex
--- @changelog Première version (interface simple, traitement hors ligne par eclat.py v2).
+-- @changelog 0.2 : propose d'installer numpy/scipy/soundfile si Python ne les a pas.
+--   0.1 : première version (interface simple, traitement hors ligne par eclat.py v2).
 -- @about
 --   Pour chaque item audio sélectionné :
 --     1. demande les demi-tons (négatifs) et le réglage Éclat (0 à 100) ;
@@ -81,6 +82,29 @@ local function trouver_python(force)
     if tester_python(p) then
       reaper.SetExtState(EXT, "python", p, true); reaper.SetExtState(EXT, "python_ok", p, true)
       return p
+    end
+  end
+  -- Un Python qui marche mais sans les modules : proposer de les installer.
+  for _, p in ipairs(liste) do
+    if not (not IS_WIN and p:sub(1, 1) == "/" and not existe(p)) then
+      local r0 = reaper.ExecProcess(q(p) .. ' -c "print(1)"', 20000)
+      if r0 and r0:match("^0\n") then
+        local rep = reaper.MB("Python trouvé :\n" .. p .. "\n\nmais il manque numpy, scipy ou soundfile.\n\n" ..
+          "Les installer maintenant ? (une à quelques minutes ; REAPER reste figé pendant l'installation)",
+          TITRE, 4)
+        if rep ~= 6 then return nil end
+        local out = reaper.ExecProcess(q(p) .. " -m pip install --user numpy scipy soundfile", 0) or ""
+        local bon, err = tester_python(p)
+        if bon then
+          reaper.SetExtState(EXT, "python", p, true); reaper.SetExtState(EXT, "python_ok", p, true)
+          reaper.MB("Modules installés. Éclat est prêt.", TITRE, 0)
+          return p
+        end
+        msg("Installation des modules :\n" .. out)
+        reaper.MB("L'installation n'a pas marché (détails dans la console).\n\nDans un terminal :\n  " ..
+          p .. " -m pip install numpy scipy soundfile", TITRE, 0)
+        return nil
+      end
     end
   end
   local ok, p = reaper.GetUserInputs(TITRE .. " : Python", 1,

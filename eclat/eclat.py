@@ -3,6 +3,8 @@
 Usage : python eclat.py entree.wav sortie.wav --demi-tons -24 --eclat 40 [--graine 0]
         [--debut 1.5 --duree 3.0]  ne traiter qu'un extrait du fichier (secondes)
         [--etat fichier.txt]       fichier d'etat lu par le script Reaper
+        [--couches]                ecrit aussi sortie_descendu.wav et sortie_aigu.wav (float 32 bits) :
+                                   leur somme vaut exactement le rendu ; le niveau de l'aigu se regle au fader
 eclat 0   = prolonge la pente naturelle du son descendu (gros objet)
 eclat 100 = retrouve l'equilibre aigu de l'original (meme brillance qu'avant le pitch)
 Version 2 : la pente prolongee ne monte jamais ; au-dela d'une octave au-dessus de la fin
@@ -24,9 +26,9 @@ def _etat(texte):
 
 if __name__ == '__main__': _etat('encours\nchargement de Python')
 try:
-    import argparse, traceback
+    import argparse, traceback, os
     import numpy as np, soundfile as sf
-    from scipy.signal import butter, sosfiltfilt, resample
+    from scipy.signal import butter, sosfiltfilt, resample, oaconvolve
 except ImportError as e:
     _etat(f"erreur\nModule Python manquant : {e.name}\nInstallez-le : python3 -m pip install numpy scipy soundfile")
     raise
@@ -43,7 +45,7 @@ def lisse(e, n):
     if n < 2: return e
     k = np.hanning(n+2)[1:-1]; k /= k.sum()
     p = len(k)
-    return np.convolve(np.pad(e, p, mode='edge'), k, 'same')[p:-p]
+    return oaconvolve(np.pad(e, p, mode='edge'), k, 'same')[p:-p]   # meme calcul, par FFT (rapide)
 
 def energie(y, sr, pas, lis):
     """Energie lissee de y, echantillonnee tous les `pas` secondes."""
@@ -114,6 +116,13 @@ def reconstruit(x, sr, demi_tons, eclat, graine=0, infos=None):
     if infos is not None: infos.update(plafond=haut, trou=trou, bandes=nb)
     return y, H
 
+def _canal(job):
+    c, sr, st, ec, gr = job; i = {}
+    y, H = reconstruit(c, sr, st, ec, gr, i); return y, H, i
+
+def _ecrit(chemin, Y, sr, sous_type):
+    tmp = chemin+'.part.wav'; sf.write(tmp, Y, sr, subtype=sous_type); os.replace(tmp, chemin)
+
 def principal():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('entree'); p.add_argument('sortie')
@@ -122,6 +131,7 @@ def principal():
     p.add_argument('--debut', type=float, default=0., help="debut de l'extrait dans le fichier (s)")
     p.add_argument('--duree', type=float, default=0., help="duree de l'extrait (s) ; 0 = jusqu'a la fin")
     p.add_argument('--etat', help='fichier d etat (encours / ok / erreur) pour Reaper')
+    p.add_argument('--couches', action='store_true', help='ecrit aussi le son descendu et l aigu seul (float 32 bits)')
     a = p.parse_args()
     if a.demi_tons >= 0: p.error('--demi-tons doit etre negatif')
     if not 0 <= a.eclat <= 100: p.error('--eclat doit etre entre 0 et 100')
@@ -129,14 +139,19 @@ def principal():
     d = int(round(a.debut*sr)); n = int(round(a.duree*sr)) if a.duree > 0 else -1
     X, sr = sf.read(a.entree, start=d, frames=n, always_2d=True)
     if len(X) < sr*.05: raise ValueError('extrait trop court (moins de 50 ms)')
-    R = []
-    for k, c in enumerate(X.T):
-        _etat(f'encours\ncanal {k+1}/{X.shape[1]}')
-        i = {}; y, H = reconstruit(c, sr, a.demi_tons, a.eclat, a.graine, i); R.append(y+H)
-    Y = np.array(R).T; pk = np.abs(Y).max()
-    if pk > .98: Y *= .98/pk
-    tmp = a.sortie+'.part.wav'
-    sf.write(tmp, Y, sr, subtype='PCM_24'); import os; os.replace(tmp, a.sortie)
+    _etat(f'encours\ncalcul de {X.shape[1]} canal(aux)')
+    jobs = [(c, sr, a.demi_tons, a.eclat, a.graine) for c in X.T]
+    if len(jobs) > 1:
+        from concurrent.futures import ProcessPoolExecutor        # canaux en parallele : meme calcul
+        with ProcessPoolExecutor(min(len(jobs), os.cpu_count() or 1)) as p: res = list(p.map(_canal, jobs))
+    else:
+        res = [_canal(jobs[0])]
+    Yd = np.array([y for y, H, i in res]).T; Ya = np.array([H for y, H, i in res]).T; i = res[-1][2]
+    Y = Yd+Ya; pk = np.abs(Y).max(); g = .98/pk if pk > .98 else 1.
+    _ecrit(a.sortie, Y*g, sr, 'PCM_24')
+    if a.couches:
+        base = a.sortie[:-4] if a.sortie.lower().endswith('.wav') else a.sortie
+        _ecrit(base+'_descendu.wav', Yd*g, sr, 'FLOAT'); _ecrit(base+'_aigu.wav', Ya*g, sr, 'FLOAT')
     msg = (f"contenu original jusqu'a {i['plafond']:.0f} Hz ; apres descente {i['trou']:.0f} Hz ; "
            f"reconstruit sur {i['bandes']} bandes")
     print(msg); _etat('ok\n'+msg)

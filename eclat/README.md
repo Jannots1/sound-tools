@@ -21,12 +21,21 @@ Le résultat est une estimation plausible, pas une restauration exacte.
 - En ligne de commande :
   `python eclat.py entree.wav sortie.wav --demi-tons -24 --eclat 30 [--graine 0] [--debut 1.5 --duree 3]`
 - Dépendances : Python 3, `numpy`, `scipy`, `soundfile` (`python3 -m pip install numpy scipy soundfile`).
-- Mono et stéréo (chaque canal est traité à part). Le fichier d'origine n'est jamais modifié.
+- Mono et stéréo (chaque canal est traité à part, en parallèle). Le fichier d'origine n'est jamais modifié.
+- `--couches` : écrit aussi `sortie_descendu.wav` et `sortie_aigu.wav`.
+- **Règle : la qualité prime sur la vitesse.** Une optimisation n'est gardée que si la sortie reste
+  identique. Déc. 2026 : lissage par FFT et canaux en parallèle, sortie identique bit pour bit,
+  10 s de stéréo à −24 en 7 s au lieu de 19 s. Un calcul des enveloppes par blocs (encore 2× plus
+  rapide) a été écarté : il modifiait l'aigu ajouté (écart à −27…−30 dB).
 
-### Script REAPER (version 0.1)
+### Script REAPER (version 0.3)
 Sélectionner un ou plusieurs items audio, lancer l'action. Une boîte demande les demi-tons,
 le réglage Éclat et la variation. Le calcul tourne en arrière-plan (petite fenêtre de suivi, REAPER
 reste utilisable). Le rendu arrive sur une nouvelle piste « Éclat » sous la piste d'origine, à la même position.
+**Couches séparées** (oui par défaut) : deux pistes, le son descendu et l'aigu reconstruit seul
+(float 32 bits). Faders à 0 dB, leur somme est exactement le rendu (vérifié : écart d'un pas
+d'arrondi 24 bits). Le fader de l'aigu règle la quantité d'aigu sans recalcul. Changer les demi-tons
+ou le réglage Éclat demande en revanche un nouveau calcul.
 Le premier lancement cherche un Python qui a numpy/scipy/soundfile (Homebrew, /usr/local, /usr/bin
 sur Mac ; `py`/`python` sous Windows) ; sinon il demande le chemin. Répondre `o` à « Changer de
 Python ? » pour le redemander. Le script cherche `eclat.py` à côté de lui, puis dans `../eclat/`.

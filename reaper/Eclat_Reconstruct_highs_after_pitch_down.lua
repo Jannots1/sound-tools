@@ -1,15 +1,18 @@
 -- @description Éclat : descendre un son (varispeed) et reconstruire l'aigu perdu
 -- @author Jannots1
--- @version 0.2
+-- @version 0.3
 -- @noindex
--- @changelog 0.2 : propose d'installer numpy/scipy/soundfile si Python ne les a pas.
+-- @changelog 0.3 : couches séparées (son descendu + aigu seul, somme exacte) ; canaux calculés en parallèle.
+--   0.2 : propose d'installer numpy/scipy/soundfile si Python ne les a pas.
 --   0.1 : première version (interface simple, traitement hors ligne par eclat.py v2).
 -- @about
 --   Pour chaque item audio sélectionné :
 --     1. demande les demi-tons (négatifs) et le réglage Éclat (0 à 100) ;
 --     2. lance eclat.py (Python) en arrière-plan sur la partie du fichier jouée par l'item ;
---     3. importe le rendu sur une nouvelle piste « Éclat » sous la piste d'origine,
---        à la même position. L'item et le fichier d'origine ne sont pas modifiés.
+--     3. importe le rendu sous la piste d'origine, à la même position. Avec « Couches séparées »,
+--        deux pistes : le son descendu et l'aigu reconstruit seul. Faders à 0 dB, leur somme est
+--        exactement le rendu ; le fader de l'aigu règle la quantité d'aigu sans recalcul.
+--        L'item et le fichier d'origine ne sont pas modifiés.
 --   Réglage Éclat : 0 = prolonge la pente naturelle du son descendu (gros objet),
 --                   100 = garde la brillance de l'original.
 --   Prérequis : Python 3 avec numpy, scipy et soundfile
@@ -127,11 +130,12 @@ local function demander_reglages()
   local d_st = reaper.GetExtState(EXT, "demi_tons"); if d_st == "" then d_st = "-24" end
   local d_ec = reaper.GetExtState(EXT, "eclat"); if d_ec == "" then d_ec = "30" end
   local d_gr = reaper.GetExtState(EXT, "graine"); if d_gr == "" then d_gr = "0" end
-  local ok, csv = reaper.GetUserInputs(TITRE, 4,
-    "Demi-tons (négatif),Éclat 0 (naturel) à 100 (original),Variation (graine),Changer de Python ? (o/n),extrawidth=120",
-    d_st .. "," .. d_ec .. "," .. d_gr .. ",n")
+  local d_co = reaper.GetExtState(EXT, "couches"); if d_co == "" then d_co = "o" end
+  local ok, csv = reaper.GetUserInputs(TITRE, 5,
+    "Demi-tons (négatif),Éclat 0 (naturel) à 100 (original),Variation (graine),Couches séparées ? (o/n),Changer de Python ? (o/n),extrawidth=120",
+    d_st .. "," .. d_ec .. "," .. d_gr .. "," .. d_co .. ",n")
   if not ok then return nil end
-  local s1, s2, s3, s4 = csv:match("^([^,]*),([^,]*),([^,]*),([^,]*)$")
+  local s1, s2, s3, s5, s4 = csv:match("^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*)$")
   local st, ec, gr = tonumber(s1), tonumber(s2), tonumber(s3)
   if not st or st >= 0 or st < -48 then reaper.MB("Demi-tons : un nombre négatif (de -1 à -48).", TITRE, 0) return nil end
   if not ec or ec < 0 or ec > 100 then reaper.MB("Éclat : un nombre de 0 à 100.", TITRE, 0) return nil end
@@ -140,7 +144,10 @@ local function demander_reglages()
   reaper.SetExtState(EXT, "demi_tons", tostring(st), true)
   reaper.SetExtState(EXT, "eclat", tostring(ec), true)
   reaper.SetExtState(EXT, "graine", tostring(gr), true)
-  return { demi_tons = st, eclat = ec, graine = gr, changer_python = (s4 or ""):lower():match("^[oy]") ~= nil }
+  local couches = (s5 or ""):lower():match("^[oy]") ~= nil
+  reaper.SetExtState(EXT, "couches", couches and "o" or "n", true)
+  return { demi_tons = st, eclat = ec, graine = gr, couches = couches,
+           changer_python = (s4 or ""):lower():match("^[oy]") ~= nil }
 end
 
 ---------------------------------------------------------------------------
@@ -186,32 +193,51 @@ end
 ---------------------------------------------------------------------------
 -- Import du rendu
 ---------------------------------------------------------------------------
-local pistes_eclat = {}   -- piste d'origine -> piste Éclat créée pendant cette exécution
+local pistes_eclat = {}   -- piste d'origine -> { [role] = piste créée pendant cette exécution }
 
-local function importer(job, r)
-  reaper.Undo_BeginBlock()
-  reaper.PreventUIRefresh(1)
-  local dest = pistes_eclat[job.piste]
-  if not dest or not reaper.ValidatePtr2(0, dest, "MediaTrack*") then
-    local idx = math.floor(reaper.GetMediaTrackInfo_Value(job.piste, "IP_TRACKNUMBER"))  -- 1 = première
-    reaper.InsertTrackAtIndex(idx, true)
-    dest = reaper.GetTrack(0, idx)
-    local _, nom = reaper.GetSetMediaTrackInfo_String(job.piste, "P_NAME", "", false)
-    reaper.GetSetMediaTrackInfo_String(dest, "P_NAME",
-      string.format("Éclat %g st · %d%s", r.demi_tons, math.floor(r.eclat + .5), nom ~= "" and (" · " .. nom) or ""), true)
-    pistes_eclat[job.piste] = dest
-  end
+local function piste_pour(job, r, role, libelle, rang)
+  pistes_eclat[job.piste] = pistes_eclat[job.piste] or {}
+  local dest = pistes_eclat[job.piste][role]
+  if dest and reaper.ValidatePtr2(0, dest, "MediaTrack*") then return dest end
+  local idx = math.floor(reaper.GetMediaTrackInfo_Value(job.piste, "IP_TRACKNUMBER")) + rang - 1  -- sous l'origine
+  reaper.InsertTrackAtIndex(idx, true)
+  dest = reaper.GetTrack(0, idx)
+  local _, nom = reaper.GetSetMediaTrackInfo_String(job.piste, "P_NAME", "", false)
+  reaper.GetSetMediaTrackInfo_String(dest, "P_NAME", string.format("Éclat %g st · %d%s%s", r.demi_tons,
+    math.floor(r.eclat + .5), libelle ~= "" and (" · " .. libelle) or "", nom ~= "" and (" · " .. nom) or ""), true)
+  pistes_eclat[job.piste][role] = dest
+  return dest
+end
+
+local function poser(dest, fichier, pos)
   local it = reaper.AddMediaItemToTrack(dest)
   local tk = reaper.AddTakeToMediaItem(it)
-  local src = reaper.PCM_Source_CreateFromFile(job.sortie)
+  local src = reaper.PCM_Source_CreateFromFile(fichier)
   reaper.SetMediaItemTake_Source(tk, src)
-  reaper.SetMediaItemInfo_Value(it, "D_POSITION", job.pos)
+  reaper.SetMediaItemInfo_Value(it, "D_POSITION", pos)
   reaper.SetMediaItemInfo_Value(it, "D_LENGTH", (reaper.GetMediaSourceLength(src)))
-  reaper.GetSetMediaItemTakeInfo_String(tk, "P_NAME", job.sortie:match("([^/\\]+)$"), true)
+  reaper.GetSetMediaItemTakeInfo_String(tk, "P_NAME", fichier:match("([^/\\]+)$"), true)
   if reaper.PCM_Source_BuildPeaks(src, 0) ~= 0 then
     local t0 = reaper.time_precise()
     while reaper.PCM_Source_BuildPeaks(src, 1) ~= 0 and reaper.time_precise() - t0 < 10 do end
     reaper.PCM_Source_BuildPeaks(src, 2)
+  end
+end
+
+local function couches_de(sortie)
+  local base = sortie:gsub("%.wav$", "")
+  return base .. "_descendu.wav", base .. "_aigu.wav"
+end
+
+local function importer(job, r)
+  reaper.Undo_BeginBlock()
+  reaper.PreventUIRefresh(1)
+  if r.couches then
+    local fd, fa = couches_de(job.sortie)
+    poser(piste_pour(job, r, "descendu", "descendu", 1), fd, job.pos)
+    poser(piste_pour(job, r, "aigu", "aigu (fader = quantité)", 2), fa, job.pos)
+  else
+    poser(piste_pour(job, r, "rendu", "", 1), job.sortie, job.pos)
   end
   reaper.PreventUIRefresh(-1)
   reaper.UpdateArrange()
@@ -242,7 +268,7 @@ local function lancer(job, r, py, script_py)
   local cmd = table.concat({ q(py), q(script_py), q(job.fichier), q(job.sortie),
     "--demi-tons", tostring(r.demi_tons), "--eclat", tostring(r.eclat), "--graine", tostring(r.graine),
     "--debut", string.format("%.6f", job.debut), "--duree", string.format("%.6f", job.duree),
-    "--etat", q(job.etat) }, " ")
+    "--etat", q(job.etat), r.couches and "--couches" or "" }, " ")
   reaper.ExecProcess(cmd, IS_WIN and -2 or -1)   -- sans attendre ; -2 = fenêtre réduite sous Windows
   job.t0 = reaper.time_precise()
 end
@@ -285,7 +311,8 @@ local function principal()
         fini = true
       end
     elseif s:match("^ok") then
-      if existe(job.sortie) then importer(job, r); faits = faits + 1
+      local fd, fa = couches_de(job.sortie)
+      if existe(job.sortie) and (not r.couches or (existe(fd) and existe(fa))) then importer(job, r); faits = faits + 1
       else erreurs[#erreurs + 1] = "rendu introuvable : " .. job.sortie end
       msg((s:match("^ok\n(.*)") or "") .. "\n  -> " .. job.sortie)
       fini = true

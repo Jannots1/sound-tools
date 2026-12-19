@@ -1,46 +1,47 @@
--- @description Éclat : descendre un son (varispeed) et reconstruire l'aigu perdu
+-- @description Éclat: pitch a sound down (varispeed) and rebuild the lost high end
 -- @author Jannots1
--- @version 0.4
+-- @version 0.5
 -- @noindex
--- @changelog 0.4 : moteur eclat.py v3 (aigu tiré du son descendu, ajouté seulement au-dessus du vrai contenu).
---   0.3 : couches séparées (son descendu + aigu seul, somme exacte) ; canaux calculés en parallèle.
---   0.2 : propose d'installer numpy/scipy/soundfile si Python ne les a pas.
---   0.1 : première version (interface simple, traitement hors ligne par eclat.py).
+-- @changelog 0.5: English interface; engine eclat.py with English options; optional junction EQ.
+--   0.4: engine eclat.py v3 (highs taken from the pitched-down sound, added only above the real content).
+--   0.3: separate layers (pitched-down sound + highs only, exact sum); channels processed in parallel.
+--   0.2: offers to install numpy/scipy/soundfile when Python lacks them.
+--   0.1: first version (simple dialog, offline processing by eclat.py).
 -- @about
---   Pour chaque item audio sélectionné :
---     1. demande les demi-tons (négatifs) et le réglage Éclat (0 à 100) ;
---     2. lance eclat.py (Python) en arrière-plan sur la partie du fichier jouée par l'item ;
---     3. importe le rendu sous la piste d'origine, à la même position. Avec « Couches séparées »,
---        deux pistes : le son descendu et l'aigu reconstruit seul. Faders à 0 dB, leur somme est
---        exactement le rendu ; le fader de l'aigu règle la quantité d'aigu sans recalcul.
---        L'item et le fichier d'origine ne sont pas modifiés.
---   Réglage Éclat : 0 = prolonge la pente naturelle du son descendu (gros objet),
---                   100 = garde la brillance de l'original.
---   Prérequis : Python 3 avec numpy, scipy et soundfile
+--   For each selected audio item:
+--     1. asks for the semitones (negative) and the Éclat setting (0 to 100);
+--     2. runs eclat.py (Python) in the background on the part of the file the item plays;
+--     3. imports the render under the source track, at the same position. With "Separate layers",
+--        two tracks: the pitched-down sound and the rebuilt highs alone. Faders at 0 dB, their sum is
+--        exactly the render; the highs fader sets the amount of highs without reprocessing.
+--        The source item and file are not modified.
+--   Éclat setting: 0 = follows the natural slope of the pitched-down sound (big object),
+--                  100 = keeps the brightness of the original.
+--   Junction EQ (test): smooths the join between the real content and the rebuilt highs.
+--   Requires Python 3 with numpy, scipy and soundfile
 --     (python3 -m pip install numpy scipy soundfile).
---   eclat.py est cherché à côté de ce script, puis dans ../eclat/ (dépôt sound-tools).
---   Ignorés pour l'instant : vitesse de lecture de la take, volume, fondus et FX de l'item
---   (c'est le fichier source brut qui est traité). Sources en section ou inversées :
---   faire d'abord « Glue ».
+--   eclat.py is looked for next to this script, then in ../eclat/ (sound-tools repository).
+--   Ignored for now: take playback rate, volume, fades and item FX
+--   (the raw source file is processed). Section or reversed sources: glue them first.
 
-local TITRE = "Éclat"
+local TITLE = "Éclat"
 local EXT = "Jannots1_Eclat"
 local IS_WIN = reaper.GetOS():find("Win") ~= nil
 local SEP = IS_WIN and "\\" or "/"
-local DOSSIER = debug.getinfo(1, "S").source:match("@?(.*[/\\])") or ""
+local FOLDER = debug.getinfo(1, "S").source:match("@?(.*[/\\])") or ""
 
 ---------------------------------------------------------------------------
--- Outils
+-- Helpers
 ---------------------------------------------------------------------------
 local function msg(t) reaper.ShowConsoleMsg("[Éclat] " .. t .. "\n") end
 
-local function existe(p)
+local function exists(p)
   local f = io.open(p, "rb")
   if f then f:close() return true end
   return false
 end
 
-local function lire(p)
+local function read(p)
   local f = io.open(p, "rb")
   if not f then return nil end
   local s = f:read("a"); f:close(); return s
@@ -48,176 +49,176 @@ end
 
 local function q(s) return '"' .. s .. '"' end
 
-local function trouver_eclat_py()
-  local memo = reaper.GetExtState(EXT, "eclat_py")
-  for _, p in ipairs({ DOSSIER .. "eclat.py", DOSSIER .. ".." .. SEP .. "eclat" .. SEP .. "eclat.py", memo }) do
-    if p ~= "" and existe(p) then return p end
+local function find_eclat_py()
+  local saved = reaper.GetExtState(EXT, "eclat_py")
+  for _, p in ipairs({ FOLDER .. "eclat.py", FOLDER .. ".." .. SEP .. "eclat" .. SEP .. "eclat.py", saved }) do
+    if p ~= "" and exists(p) then return p end
   end
-  local ok, p = reaper.GetUserInputs(TITRE .. " : eclat.py introuvable", 1,
-    "Chemin complet de eclat.py :,extrawidth=380", memo)
-  if ok and existe(p) then reaper.SetExtState(EXT, "eclat_py", p, true) return p end
-  if ok then reaper.MB("Fichier introuvable :\n" .. p, TITRE, 0) end
+  local ok, p = reaper.GetUserInputs(TITLE .. ": eclat.py not found", 1,
+    "Full path of eclat.py:,extrawidth=380", saved)
+  if ok and exists(p) then reaper.SetExtState(EXT, "eclat_py", p, true) return p end
+  if ok then reaper.MB("File not found:\n" .. p, TITLE, 0) end
   return nil
 end
 
-local function pythons_candidats()
+local function python_candidates()
   if IS_WIN then return { "py", "python", "python3" } end
   return { "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3",
            "/Library/Frameworks/Python.framework/Versions/Current/bin/python3" }
 end
 
--- Vérifie qu'un Python donné a numpy, scipy et soundfile. Renvoie true ou false, message.
-local function tester_python(py)
-  if not IS_WIN and py:sub(1, 1) == "/" and not existe(py) then return false, "introuvable" end
+-- Checks that a given Python has numpy, scipy and soundfile. Returns true, or false and a message.
+local function test_python(py)
+  if not IS_WIN and py:sub(1, 1) == "/" and not exists(py) then return false, "not found" end
   local r = reaper.ExecProcess(q(py) .. ' -c "import numpy, scipy, soundfile; print(1)"', 20000)
-  if not r then return false, "impossible de lancer ce programme" end
-  local code, sortie = r:match("^(%-?%d+)\n?(.*)$")
+  if not r then return false, "this program could not be started" end
+  local code, out = r:match("^(%-?%d+)\n?(.*)$")
   if code == "0" then return true end
-  return false, (sortie and sortie ~= "" and sortie or r)
+  return false, (out and out ~= "" and out or r)
 end
 
-local function trouver_python(force)
-  local memo = reaper.GetExtState(EXT, "python")
-  if memo ~= "" and not force and reaper.GetExtState(EXT, "python_ok") == memo then return memo end
-  local liste = {}
-  if memo ~= "" then liste[#liste + 1] = memo end
-  for _, p in ipairs(pythons_candidats()) do liste[#liste + 1] = p end
-  for _, p in ipairs(liste) do
-    if tester_python(p) then
-      reaper.SetExtState(EXT, "python", p, true); reaper.SetExtState(EXT, "python_ok", p, true)
-      return p
-    end
+local function remember_python(p)
+  reaper.SetExtState(EXT, "python", p, true); reaper.SetExtState(EXT, "python_ok", p, true)
+end
+
+local function find_python(force)
+  local saved = reaper.GetExtState(EXT, "python")
+  if saved ~= "" and not force and reaper.GetExtState(EXT, "python_ok") == saved then return saved end
+  local list = {}
+  if saved ~= "" then list[#list + 1] = saved end
+  for _, p in ipairs(python_candidates()) do list[#list + 1] = p end
+  for _, p in ipairs(list) do
+    if test_python(p) then remember_python(p) return p end
   end
-  -- Un Python qui marche mais sans les modules : proposer de les installer.
-  for _, p in ipairs(liste) do
-    if not (not IS_WIN and p:sub(1, 1) == "/" and not existe(p)) then
+  -- A working Python without the modules: offer to install them.
+  for _, p in ipairs(list) do
+    if not (not IS_WIN and p:sub(1, 1) == "/" and not exists(p)) then
       local r0 = reaper.ExecProcess(q(p) .. ' -c "print(1)"', 20000)
       if r0 and r0:match("^0\n") then
-        local rep = reaper.MB("Python trouvé :\n" .. p .. "\n\nmais il manque numpy, scipy ou soundfile.\n\n" ..
-          "Les installer maintenant ? (une à quelques minutes ; REAPER reste figé pendant l'installation)",
-          TITRE, 4)
-        if rep ~= 6 then return nil end
+        local answer = reaper.MB("Python found:\n" .. p .. "\n\nbut numpy, scipy or soundfile is missing.\n\n" ..
+          "Install them now? (one to a few minutes; REAPER is frozen during the installation)",
+          TITLE, 4)
+        if answer ~= 6 then return nil end
         local out = reaper.ExecProcess(q(p) .. " -m pip install --user numpy scipy soundfile", 0) or ""
-        local bon, err = tester_python(p)
-        if bon then
-          reaper.SetExtState(EXT, "python", p, true); reaper.SetExtState(EXT, "python_ok", p, true)
-          reaper.MB("Modules installés. Éclat est prêt.", TITRE, 0)
+        if test_python(p) then
+          remember_python(p)
+          reaper.MB("Modules installed. Éclat is ready.", TITLE, 0)
           return p
         end
-        msg("Installation des modules :\n" .. out)
-        reaper.MB("L'installation n'a pas marché (détails dans la console).\n\nDans un terminal :\n  " ..
-          p .. " -m pip install numpy scipy soundfile", TITRE, 0)
+        msg("Module installation:\n" .. out)
+        reaper.MB("The installation failed (details in the console).\n\nIn a terminal:\n  " ..
+          p .. " -m pip install numpy scipy soundfile", TITLE, 0)
         return nil
       end
     end
   end
-  local ok, p = reaper.GetUserInputs(TITRE .. " : Python", 1,
-    "Python avec numpy/scipy/soundfile :,extrawidth=380", memo ~= "" and memo or liste[1])
+  local ok, p = reaper.GetUserInputs(TITLE .. ": Python", 1,
+    "Python with numpy/scipy/soundfile:,extrawidth=380", saved ~= "" and saved or list[1])
   if not ok then return nil end
-  local bon, err = tester_python(p)
-  if bon then
-    reaper.SetExtState(EXT, "python", p, true); reaper.SetExtState(EXT, "python_ok", p, true)
-    return p
-  end
-  reaper.MB("Ce Python ne convient pas :\n" .. p .. "\n\n" .. tostring(err) ..
-    "\n\nDans un terminal :\n  python3 -m pip install numpy scipy soundfile", TITRE, 0)
+  local good, err = test_python(p)
+  if good then remember_python(p) return p end
+  reaper.MB("This Python cannot be used:\n" .. p .. "\n\n" .. tostring(err) ..
+    "\n\nIn a terminal:\n  python3 -m pip install numpy scipy soundfile", TITLE, 0)
   return nil
 end
 
 ---------------------------------------------------------------------------
--- Boîte de réglages
+-- Settings dialog
 ---------------------------------------------------------------------------
-local function demander_reglages()
-  local d_st = reaper.GetExtState(EXT, "demi_tons"); if d_st == "" then d_st = "-24" end
-  local d_ec = reaper.GetExtState(EXT, "eclat"); if d_ec == "" then d_ec = "30" end
-  local d_gr = reaper.GetExtState(EXT, "graine"); if d_gr == "" then d_gr = "0" end
-  local d_co = reaper.GetExtState(EXT, "couches"); if d_co == "" then d_co = "o" end
-  local ok, csv = reaper.GetUserInputs(TITRE, 5,
-    "Demi-tons (négatif),Éclat 0 (naturel) à 100 (original),Variation (graine),Couches séparées ? (o/n),Changer de Python ? (o/n),extrawidth=120",
-    d_st .. "," .. d_ec .. "," .. d_gr .. "," .. d_co .. ",n")
+local function yes(s) return (s or ""):lower():match("^[yo]") ~= nil end
+
+local function ask_settings()
+  local function get(key, default)
+    local v = reaper.GetExtState(EXT, key); return v ~= "" and v or default
+  end
+  local ok, csv = reaper.GetUserInputs(TITLE, 6,
+    "Semitones (negative),Éclat 0 (natural) to 100 (original),Variation (seed),Separate layers? (y/n),Junction EQ? (y/n),Change Python? (y/n),extrawidth=120",
+    table.concat({ get("semitones", "-24"), get("eclat", "30"), get("seed", "0"),
+                   get("layers", "y"), get("junction", "n"), "n" }, ","))
   if not ok then return nil end
-  local s1, s2, s3, s5, s4 = csv:match("^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*)$")
-  local st, ec, gr = tonumber(s1), tonumber(s2), tonumber(s3)
-  if not st or st >= 0 or st < -48 then reaper.MB("Demi-tons : un nombre négatif (de -1 à -48).", TITRE, 0) return nil end
-  if not ec or ec < 0 or ec > 100 then reaper.MB("Éclat : un nombre de 0 à 100.", TITRE, 0) return nil end
-  if not gr then gr = 0 end
-  gr = math.floor(gr)
-  reaper.SetExtState(EXT, "demi_tons", tostring(st), true)
+  local s1, s2, s3, s4, s5, s6 = csv:match("^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*)$")
+  local st, ec, sd = tonumber(s1), tonumber(s2), tonumber(s3)
+  if not st or st >= 0 or st < -48 then reaper.MB("Semitones: a negative number (-1 to -48).", TITLE, 0) return nil end
+  if not ec or ec < 0 or ec > 100 then reaper.MB("Éclat: a number from 0 to 100.", TITLE, 0) return nil end
+  sd = math.floor(sd or 0)
+  local r = { semitones = st, eclat = ec, seed = sd, layers = yes(s4), junction = yes(s5), change_python = yes(s6) }
+  reaper.SetExtState(EXT, "semitones", tostring(st), true)
   reaper.SetExtState(EXT, "eclat", tostring(ec), true)
-  reaper.SetExtState(EXT, "graine", tostring(gr), true)
-  local couches = (s5 or ""):lower():match("^[oy]") ~= nil
-  reaper.SetExtState(EXT, "couches", couches and "o" or "n", true)
-  return { demi_tons = st, eclat = ec, graine = gr, couches = couches,
-           changer_python = (s4 or ""):lower():match("^[oy]") ~= nil }
+  reaper.SetExtState(EXT, "seed", tostring(sd), true)
+  reaper.SetExtState(EXT, "layers", r.layers and "y" or "n", true)
+  reaper.SetExtState(EXT, "junction", r.junction and "y" or "n", true)
+  return r
 end
 
 ---------------------------------------------------------------------------
--- Préparation des items
+-- Item preparation
 ---------------------------------------------------------------------------
-local function nom_court(n) return (n:gsub("[%-]", "m"):gsub("%.", "p")) end
+local function short(n) return (n:gsub("[%-]", "m"):gsub("%.", "p")) end
 
-local function chemin_sortie(fichier, r)
-  local dossier = reaper.GetProjectPath()
-  if dossier == "" then dossier = fichier:match("^(.*)[/\\]") or "." end
-  reaper.RecursiveCreateDirectory(dossier, 0)
-  local base = (fichier:match("([^/\\]+)$") or "son"):gsub("%.[^%.]*$", "")
-  local stem = string.format("%s_eclat_%sst_e%d", base, nom_court(tostring(r.demi_tons)), math.floor(r.eclat + .5))
-  local p, k = dossier .. SEP .. stem .. ".wav", 1
-  while existe(p) do k = k + 1; p = dossier .. SEP .. stem .. "_" .. k .. ".wav" end
+local function output_path(file, r)
+  local folder = reaper.GetProjectPath()
+  if folder == "" then folder = file:match("^(.*)[/\\]") or "." end
+  reaper.RecursiveCreateDirectory(folder, 0)
+  local base = (file:match("([^/\\]+)$") or "sound"):gsub("%.[^%.]*$", "")
+  local stem = string.format("%s_eclat_%sst_e%d%s", base, short(tostring(r.semitones)),
+    math.floor(r.eclat + .5), r.junction and "_j" or "")
+  local p, k = folder .. SEP .. stem .. ".wav", 1
+  while exists(p) do k = k + 1; p = folder .. SEP .. stem .. "_" .. k .. ".wav" end
   return p
 end
 
-local function preparer(item, r, avert)
+local function prepare(item, r, warn)
   local take = reaper.GetActiveTake(item)
-  if not take or reaper.TakeIsMIDI(take) then return nil, "item sans take audio" end
+  if not take or reaper.TakeIsMIDI(take) then return nil, "item without an audio take" end
   local src = reaper.GetMediaItemTake_Source(take)
-  local fichier = reaper.GetMediaSourceFileName(src)
-  if fichier == "" then
-    return nil, "source en section, inversée ou sans fichier : faire d'abord « Glue »"
+  local file = reaper.GetMediaSourceFileName(src)
+  if file == "" then
+    return nil, "section, reversed or file-less source: glue it first"
   end
-  local vitesse = reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")
-  if math.abs(vitesse - 1) > 1e-6 then avert.vitesse = true end
-  local debut = reaper.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS")
-  local duree = reaper.GetMediaItemInfo_Value(item, "D_LENGTH") * vitesse
-  local long_src = reaper.GetMediaSourceLength(src)
-  if debut < 0 then duree = duree + debut; debut = 0 end
-  if debut + duree > long_src then duree = long_src - debut; avert.boucle = true end
-  if duree < 0.05 then return nil, "extrait trop court" end
-  local sortie = chemin_sortie(fichier, r)
+  local rate = reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")
+  if math.abs(rate - 1) > 1e-6 then warn.rate = true end
+  local start = reaper.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS")
+  local dur = reaper.GetMediaItemInfo_Value(item, "D_LENGTH") * rate
+  local src_len = reaper.GetMediaSourceLength(src)
+  if start < 0 then dur = dur + start; start = 0 end
+  if start + dur > src_len then dur = src_len - start; warn.loop = true end
+  if dur < 0.05 then return nil, "excerpt too short" end
+  local out = output_path(file, r)
   return {
-    item = item, piste = reaper.GetMediaItem_Track(item),
+    item = item, track = reaper.GetMediaItem_Track(item),
     pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION"),
-    fichier = fichier, debut = debut, duree = duree, sortie = sortie, etat = sortie .. ".etat.txt",
+    file = file, start = start, dur = dur, out = out, status = out .. ".status.txt",
   }
 end
 
 ---------------------------------------------------------------------------
--- Import du rendu
+-- Importing the render
 ---------------------------------------------------------------------------
-local pistes_eclat = {}   -- piste d'origine -> { [role] = piste créée pendant cette exécution }
+local eclat_tracks = {}   -- source track -> { [role] = track created during this run }
 
-local function piste_pour(job, r, role, libelle, rang)
-  pistes_eclat[job.piste] = pistes_eclat[job.piste] or {}
-  local dest = pistes_eclat[job.piste][role]
+local function track_for(job, r, role, label, rank)
+  eclat_tracks[job.track] = eclat_tracks[job.track] or {}
+  local dest = eclat_tracks[job.track][role]
   if dest and reaper.ValidatePtr2(0, dest, "MediaTrack*") then return dest end
-  local idx = math.floor(reaper.GetMediaTrackInfo_Value(job.piste, "IP_TRACKNUMBER")) + rang - 1  -- sous l'origine
+  local idx = math.floor(reaper.GetMediaTrackInfo_Value(job.track, "IP_TRACKNUMBER")) + rank - 1  -- below the source
   reaper.InsertTrackAtIndex(idx, true)
   dest = reaper.GetTrack(0, idx)
-  local _, nom = reaper.GetSetMediaTrackInfo_String(job.piste, "P_NAME", "", false)
-  reaper.GetSetMediaTrackInfo_String(dest, "P_NAME", string.format("Éclat %g st · %d%s%s", r.demi_tons,
-    math.floor(r.eclat + .5), libelle ~= "" and (" · " .. libelle) or "", nom ~= "" and (" · " .. nom) or ""), true)
-  pistes_eclat[job.piste][role] = dest
+  local _, name = reaper.GetSetMediaTrackInfo_String(job.track, "P_NAME", "", false)
+  reaper.GetSetMediaTrackInfo_String(dest, "P_NAME", string.format("Éclat %g st · %d%s%s%s", r.semitones,
+    math.floor(r.eclat + .5), r.junction and " · junction" or "", label ~= "" and (" · " .. label) or "",
+    name ~= "" and (" · " .. name) or ""), true)
+  eclat_tracks[job.track][role] = dest
   return dest
 end
 
-local function poser(dest, fichier, pos)
+local function place(dest, file, pos)
   local it = reaper.AddMediaItemToTrack(dest)
   local tk = reaper.AddTakeToMediaItem(it)
-  local src = reaper.PCM_Source_CreateFromFile(fichier)
+  local src = reaper.PCM_Source_CreateFromFile(file)
   reaper.SetMediaItemTake_Source(tk, src)
   reaper.SetMediaItemInfo_Value(it, "D_POSITION", pos)
   reaper.SetMediaItemInfo_Value(it, "D_LENGTH", (reaper.GetMediaSourceLength(src)))
-  reaper.GetSetMediaItemTakeInfo_String(tk, "P_NAME", fichier:match("([^/\\]+)$"), true)
+  reaper.GetSetMediaItemTakeInfo_String(tk, "P_NAME", file:match("([^/\\]+)$"), true)
   if reaper.PCM_Source_BuildPeaks(src, 0) ~= 0 then
     local t0 = reaper.time_precise()
     while reaper.PCM_Source_BuildPeaks(src, 1) ~= 0 and reaper.time_precise() - t0 < 10 do end
@@ -225,31 +226,31 @@ local function poser(dest, fichier, pos)
   end
 end
 
-local function couches_de(sortie)
-  local base = sortie:gsub("%.wav$", "")
-  return base .. "_descendu.wav", base .. "_aigu.wav"
+local function layers_of(out)
+  local base = out:gsub("%.wav$", "")
+  return base .. "_pitched.wav", base .. "_highs.wav"
 end
 
-local function importer(job, r)
+local function import(job, r)
   reaper.Undo_BeginBlock()
   reaper.PreventUIRefresh(1)
-  if r.couches then
-    local fd, fa = couches_de(job.sortie)
-    poser(piste_pour(job, r, "descendu", "descendu", 1), fd, job.pos)
-    poser(piste_pour(job, r, "aigu", "aigu (fader = quantité)", 2), fa, job.pos)
+  if r.layers then
+    local fp, fh = layers_of(job.out)
+    place(track_for(job, r, "pitched", "pitched", 1), fp, job.pos)
+    place(track_for(job, r, "highs", "highs (fader = amount)", 2), fh, job.pos)
   else
-    poser(piste_pour(job, r, "rendu", "", 1), job.sortie, job.pos)
+    place(track_for(job, r, "render", "", 1), job.out, job.pos)
   end
   reaper.PreventUIRefresh(-1)
   reaper.UpdateArrange()
-  reaper.Undo_EndBlock("Éclat : importer le rendu", -1)
+  reaper.Undo_EndBlock("Éclat: import the render", -1)
 end
 
 ---------------------------------------------------------------------------
--- Fenêtre de suivi (gfx, sans extension)
+-- Progress window (gfx, no extension needed)
 ---------------------------------------------------------------------------
 local W, H = 460, 110
-local function dessiner(l1, l2, l3)
+local function draw(l1, l2, l3)
   gfx.set(0.13, 0.13, 0.14); gfx.rect(0, 0, gfx.w, gfx.h, 1)
   gfx.setfont(1, "Arial", 16); gfx.set(0.92, 0.92, 0.92)
   gfx.x, gfx.y = 14, 12; gfx.drawstr(l1 or "")
@@ -257,91 +258,91 @@ local function dessiner(l1, l2, l3)
   gfx.x, gfx.y = 14, 40; gfx.drawstr(l2 or "")
   gfx.x, gfx.y = 14, 64; gfx.drawstr(l3 or "")
   gfx.set(0.5, 0.5, 0.52); gfx.x, gfx.y = 14, H - 22
-  gfx.drawstr("Échap : arrêter d'attendre (le calcul en cours se termine seul)")
+  gfx.drawstr("Esc: stop waiting (the current job finishes on its own)")
   gfx.update()
 end
 
 ---------------------------------------------------------------------------
--- Boucle principale : un item à la fois, en arrière-plan
+-- Main loop: one item at a time, in the background
 ---------------------------------------------------------------------------
-local function lancer(job, r, py, script_py)
-  os.remove(job.etat)
-  local cmd = table.concat({ q(py), q(script_py), q(job.fichier), q(job.sortie),
-    "--demi-tons", tostring(r.demi_tons), "--eclat", tostring(r.eclat), "--graine", tostring(r.graine),
-    "--debut", string.format("%.6f", job.debut), "--duree", string.format("%.6f", job.duree),
-    "--etat", q(job.etat), r.couches and "--couches" or "" }, " ")
-  reaper.ExecProcess(cmd, IS_WIN and -2 or -1)   -- sans attendre ; -2 = fenêtre réduite sous Windows
+local function launch(job, r, py, script_py)
+  os.remove(job.status)
+  local cmd = table.concat({ q(py), q(script_py), q(job.file), q(job.out),
+    "--semitones", tostring(r.semitones), "--eclat", tostring(r.eclat), "--seed", tostring(r.seed),
+    "--start", string.format("%.6f", job.start), "--duration", string.format("%.6f", job.dur),
+    "--status", q(job.status), r.layers and "--layers" or "", r.junction and "--junction" or "" }, " ")
+  reaper.ExecProcess(cmd, IS_WIN and -2 or -1)   -- do not wait; -2 = minimized window on Windows
   job.t0 = reaper.time_precise()
 end
 
-local function principal()
+local function main()
   local n = reaper.CountSelectedMediaItems(0)
-  if n == 0 then reaper.MB("Sélectionnez au moins un item audio.", TITRE, 0) return end
-  local r = demander_reglages(); if not r then return end
-  local script_py = trouver_eclat_py(); if not script_py then return end
-  local py = trouver_python(r.changer_python); if not py then return end
+  if n == 0 then reaper.MB("Select at least one audio item.", TITLE, 0) return end
+  local r = ask_settings(); if not r then return end
+  local script_py = find_eclat_py(); if not script_py then return end
+  local py = find_python(r.change_python); if not py then return end
 
-  local items, jobs, refus, avert = {}, {}, {}, {}
+  local items, jobs, skipped, warn = {}, {}, {}, {}
   for i = 0, n - 1 do items[#items + 1] = reaper.GetSelectedMediaItem(0, i) end
   for i, it in ipairs(items) do
-    local job, err = preparer(it, r, avert)
-    if job then jobs[#jobs + 1] = job else refus[#refus + 1] = "item " .. i .. " : " .. err end
+    local job, err = prepare(it, r, warn)
+    if job then jobs[#jobs + 1] = job else skipped[#skipped + 1] = "item " .. i .. ": " .. err end
   end
-  if #refus > 0 then msg("Ignorés :\n  " .. table.concat(refus, "\n  ")) end
-  if avert.vitesse then msg("Attention : la vitesse de lecture des takes est ignorée (Éclat applique sa propre descente).") end
-  if avert.boucle then msg("Attention : items en boucle : seul le premier passage du fichier est traité.") end
-  if #jobs == 0 then reaper.MB("Aucun item utilisable (voir la console).", TITRE, 0) return end
+  if #skipped > 0 then msg("Skipped:\n  " .. table.concat(skipped, "\n  ")) end
+  if warn.rate then msg("Note: the take playback rate is ignored (Éclat applies its own pitch-down).") end
+  if warn.loop then msg("Note: looped items: only the first pass of the file is processed.") end
+  if #jobs == 0 then reaper.MB("No usable item (see the console).", TITLE, 0) return end
 
-  gfx.init(TITRE, W, H)
-  local k, faits, erreurs = 1, 0, {}
-  lancer(jobs[1], r, py, script_py)
+  gfx.init(TITLE, W, H)
+  local k, done, errors = 1, 0, {}
+  launch(jobs[1], r, py, script_py)
 
-  local function boucle()
-    local touche = gfx.getchar()
-    if touche == 27 or touche == -1 then
-      msg("Attente arrêtée. Rendus éventuels non importés : voir le dossier du projet.")
+  local function loop()
+    local key = gfx.getchar()
+    if key == 27 or key == -1 then
+      msg("Stopped waiting. Renders not imported yet, if any: see the project folder.")
       gfx.quit(); return
     end
     local job = jobs[k]
-    local s = lire(job.etat)
-    local ecoule = reaper.time_precise() - job.t0
-    local fini = false
+    local s = read(job.status)
+    local elapsed = reaper.time_precise() - job.t0
+    local finished = false
     if not s then
-      if ecoule > 20 then
-        erreurs[#erreurs + 1] = "Python n'a pas démarré (vérifiez le chemin : relancez avec « Changer de Python ? » = o)"
-        fini = true
+      if elapsed > 20 then
+        errors[#errors + 1] = "Python did not start (check its path: run again with \"Change Python?\" = y)"
+        finished = true
       end
     elseif s:match("^ok") then
-      local fd, fa = couches_de(job.sortie)
-      if existe(job.sortie) and (not r.couches or (existe(fd) and existe(fa))) then importer(job, r); faits = faits + 1
-      else erreurs[#erreurs + 1] = "rendu introuvable : " .. job.sortie end
-      msg((s:match("^ok\n(.*)") or "") .. "\n  -> " .. job.sortie)
-      fini = true
-    elseif s:match("^erreur") then
-      erreurs[#erreurs + 1] = (s:match("^erreur\n(.*)") or s)
-      fini = true
+      local fp, fh = layers_of(job.out)
+      if exists(job.out) and (not r.layers or (exists(fp) and exists(fh))) then import(job, r); done = done + 1
+      else errors[#errors + 1] = "render not found: " .. job.out end
+      msg((s:match("^ok\n(.*)") or "") .. "\n  -> " .. job.out)
+      finished = true
+    elseif s:match("^error") then
+      errors[#errors + 1] = (s:match("^error\n(.*)") or s)
+      finished = true
     end
-    if fini then
-      os.remove(job.etat)
+    if finished then
+      os.remove(job.status)
       k = k + 1
       if k > #jobs then
         gfx.quit()
-        if #erreurs > 0 then
-          msg("Erreurs :\n" .. table.concat(erreurs, "\n---\n"))
-          reaper.MB(string.format("%d rendu(s) importé(s), %d erreur(s) : voir la console.", faits, #erreurs), TITRE, 0)
+        if #errors > 0 then
+          msg("Errors:\n" .. table.concat(errors, "\n---\n"))
+          reaper.MB(string.format("%d render(s) imported, %d error(s): see the console.", done, #errors), TITLE, 0)
         end
         return
       end
-      lancer(jobs[k], r, py, script_py)
+      launch(jobs[k], r, py, script_py)
       job = jobs[k]
     end
-    local etape = s and s:match("^encours\n(.*)") or "démarrage de Python"
-    dessiner(string.format("Item %d / %d  ·  %g demi-tons  ·  Éclat %g", k, #jobs, r.demi_tons, r.eclat),
-      string.format("%s  ·  %d s", etape, math.floor(reaper.time_precise() - job.t0)),
-      (job.fichier:match("([^/\\]+)$") or ""))
-    reaper.defer(boucle)
+    local step = s and s:match("^running\n(.*)") or "starting Python"
+    draw(string.format("Item %d / %d  ·  %g semitones  ·  Éclat %g", k, #jobs, r.semitones, r.eclat),
+      string.format("%s  ·  %d s", step, math.floor(reaper.time_precise() - job.t0)),
+      (job.file:match("([^/\\]+)$") or ""))
+    reaper.defer(loop)
   end
-  boucle()
+  loop()
 end
 
-principal()
+main()

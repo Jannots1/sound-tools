@@ -1,119 +1,137 @@
 # Éclat
 
-Outil hors ligne pour sound designer. Quand on descend un son en varispeed, l'aigu se vide.
-Éclat analyse l'original et reconstruit l'aigu manquant, en restant calé sur le mouvement du son.
+Offline tool for sound designers. When a sound is pitched down with varispeed, its high end empties.
+Éclat analyses the original and rebuilds the missing highs, locked to the motion of the sound.
 
-Fin du contenu d'un fichier à 48 kHz après descente : 12 kHz à −12 demi-tons, 6 kHz à −24.
+End of the content of a 48 kHz file after pitching down: 12 kHz at −12 semitones, 6 kHz at −24.
 
-**Limite de fond :** les vrais ultrasons n'ont jamais été enregistrés dans un fichier à 48 kHz.
-Le résultat est une estimation plausible, pas une restauration exacte.
+**Fundamental limit:** real ultrasound was never recorded in a 48 kHz file.
+The result is a plausible estimate, not an exact restoration.
 
-## Principe
-1. Descendre le son (varispeed).
-2. Mesurer, bande par bande (bandes ERB), le niveau et le mouvement de l'aigu, étirés dans le temps.
-3. Remplir le trou **au-dessus de la fin du vrai contenu seulement**, avec l'aigu tiré du son
-   descendu lui-même : sa dernière bande encore présente, recopiée plus haut (principe SBR des
-   codecs). L'aigu garde ainsi les attaques et les craquements du corps. Son niveau suit la cible
-   bande par bande. Rien n'est synthétisé. (`--matiere grains` : ancienne méthode, grains de l'original.)
-4. Réglage `eclat` : 0 = prolonge la pente du son descendu (gros objet, « naturel ») ;
-   100 = garde la brillance de l'original (« référence »).
+## Principle
+1. Pitch the sound down (varispeed).
+2. Measure, band by band (ERB bands), the level and motion of the highs, stretched in time.
+3. Fill the gap **only above the end of the real content**, with highs taken from the pitched-down
+   sound itself: its last band still present, copied higher up (the SBR principle of audio codecs).
+   The highs keep the attacks and crackles of the body. Their level follows the target band by band.
+   Nothing is synthesized. (`--material grains`: older method, grains of the original.)
+4. `eclat` setting: 0 = follows the slope of the pitched-down sound (big object, "natural");
+   100 = keeps the brightness of the original ("reference").
 
-## Utilisation
-- Dans REAPER : `reaper/Eclat_Reconstruct_highs_after_pitch_down.lua` (voir plus bas).
-- En ligne de commande :
-  `python eclat.py entree.wav sortie.wav --demi-tons -24 --eclat 30 [--graine 0] [--debut 1.5 --duree 3]`
-- Dépendances : Python 3, `numpy`, `scipy`, `soundfile` (`python3 -m pip install numpy scipy soundfile`).
-- Mono et stéréo (chaque canal est traité à part, en parallèle). Le fichier d'origine n'est jamais modifié.
-- `--couches` : écrit aussi `sortie_descendu.wav` et `sortie_aigu.wav`.
-- **Règle : la qualité prime sur la vitesse.** Une optimisation n'est gardée que si la sortie reste
-  identique. Déc. 2026 : lissage par FFT et canaux en parallèle, sortie identique bit pour bit,
-  10 s de stéréo à −24 en 7 s au lieu de 19 s. Un calcul des enveloppes par blocs (encore 2× plus
-  rapide) a été écarté : il modifiait l'aigu ajouté (écart à −27…−30 dB).
+## Usage
+- In REAPER: `reaper/Eclat_Reconstruct_highs_after_pitch_down.lua` (see below).
+- Command line:
+  `python eclat.py input.wav output.wav --semitones -24 --eclat 30 [--seed 0] [--start 1.5 --duration 3]`
+- Requires Python 3, `numpy`, `scipy`, `soundfile` (`python3 -m pip install numpy scipy soundfile`).
+- Mono and stereo (each channel processed separately, in parallel). The source file is never modified.
+- `--layers`: also writes `output_pitched.wav` and `output_highs.wav`.
+- `--junction` (test, off by default): fixed EQ on the added highs so that the join with the real
+  content follows a straight line (removes a dip of up to −3.5 dB near the junction; see v4 below).
+- **Rule: quality comes before speed.** An optimization is kept only if the output stays identical.
+  Dec. 2026: FFT smoothing and parallel channels, bit-identical output, 10 s of stereo at −24 in
+  7 s instead of 19 s. A block-wise envelope computation (another 2× faster) was rejected: it
+  changed the added highs (difference at −27…−30 dB).
 
-### Script REAPER (version 0.4)
-Sélectionner un ou plusieurs items audio, lancer l'action. Une boîte demande les demi-tons,
-le réglage Éclat et la variation. Le calcul tourne en arrière-plan (petite fenêtre de suivi, REAPER
-reste utilisable). Le rendu arrive sur une nouvelle piste « Éclat » sous la piste d'origine, à la même position.
-**Couches séparées** (oui par défaut) : deux pistes, le son descendu et l'aigu reconstruit seul
-(float 32 bits). Faders à 0 dB, leur somme est exactement le rendu (vérifié : écart d'un pas
-d'arrondi 24 bits). Le fader de l'aigu règle la quantité d'aigu sans recalcul. Changer les demi-tons
-ou le réglage Éclat demande en revanche un nouveau calcul.
-Le premier lancement cherche un Python qui a numpy/scipy/soundfile (Homebrew, /usr/local, /usr/bin
-sur Mac ; `py`/`python` sous Windows) ; sinon il demande le chemin. Répondre `o` à « Changer de
-Python ? » pour le redemander. Le script cherche `eclat.py` à côté de lui, puis dans `../eclat/`.
-Pas encore pris en compte : vitesse de lecture de la take, volume, fondus et FX de l'item ;
-les sources en section ou inversées (faire « Glue » avant).
+### REAPER script (version 0.5)
+Select one or more audio items and run the action. A dialog asks for the semitones, the Éclat
+setting, the variation (seed), separate layers and the junction EQ. Processing runs in the background
+(small progress window, REAPER stays usable). The render lands on a new "Éclat" track below the
+source track, at the same position.
+**Separate layers** (yes by default): two tracks, the pitched-down sound and the rebuilt highs alone
+(32-bit float). Faders at 0 dB, their sum is exactly the render (checked: one 24-bit rounding step).
+The highs fader sets the amount of highs without reprocessing. Changing the semitones or the
+Éclat setting needs a new run.
+The first run looks for a Python with numpy/scipy/soundfile (Homebrew, /usr/local, /usr/bin on Mac;
+`py`/`python` on Windows) and offers to install the modules; otherwise it asks for the path. Answer
+`y` to "Change Python?" to be asked again. The script looks for `eclat.py` next to itself, then in `../eclat/`.
+Not handled yet: take playback rate, item volume, fades and FX; section or reversed sources (glue first).
 
-## Historique des validations
+### Listening bench (REAPER, `reaper/Eclat_Bench.lua` + `bench.py`)
+For honest A/B tests against the **truth**. Select an item whose file is 88.2 kHz or more and really
+contains ultrasound, run the action:
+- `bench.py` builds REF = the full-resolution excerpt pitched down (real ultrasound brought down),
+  and the versions to compare, made from the same excerpt converted to 48 kHz: pitched only (hidden
+  anchor), v3, v3 + junction, v3 + junction with highs −4 dB (edit `VERSIONS` in `bench.py` to test
+  others). All are loudness matched (K-weighted, same active blocks for every file; BS.1770 gating
+  was mismatching short impacts by up to 1.7 dB), then share one gain with peaks at −1 dBFS or less.
+- They arrive in **one item, one take per version**, on a new track. Press **T** (next take) while
+  playing. Blind mode names them A, B, C… in random order.
+- Run the action again on that item: one rating per take (0–10) and a comment. The takes are renamed
+  with their real version and the ratings plus objective measurements are appended to
+  `Eclat_bench_results.csv` in the project folder.
+- Measurements, in the zone where the reference is reliable (up to top of the recording / pitch factor):
+  energy gap (dB), worst dip at the junction (1/24 octave), fine-motion correlation, sparseness
+  (crackle sharpness, kurtosis ratio; 1 = like the truth).
+- Command line: `python bench.py source_96k.wav out_dir --semitones -24 --eclat 30 [--start s --duration s] [--blind]`.
 
-### v1 (première version)
-Test ESC-50 (14 sons, aigu coupé puis comparé à la version complète descendue) : écart moyen de
-8,7 dB à −12 et 8,0 dB à −24 (Éclat 50), contre 10,9 / 10,5 dB pour un exciter avantagé.
-Bois trop brillant de 10 à 17 dB. L'élargissement des limites de pente (en cours à l'époque)
-n'a rien changé de mesurable.
+## Validation history
 
-### Test avec vraie référence : CO-100K (déc. 2026)
-Enregistrement 96 kHz « Squishing Soaked Cornflakes » (micro CO-100K) : de vrais ultrasons jusqu'à
-40 kHz, 33 dB au-dessus du bruit. Entrée = extrait ramené à 48 kHz ; référence = 96 kHz descendu.
-- La v1 était juste en médiane dans la zone vérifiable, mais **à 0, environ +30 dB d'aigu au-dessus
-  de 12 kHz** (pente montante prolongée sur 2 octaves) et +6 dB sur les moments forts.
-  À l'écoute : **agressif, saturation désagréable**. La médiane en dB cachait ce défaut.
-- Sur ce son, le réglage 100 est plus sombre que la vérité : ses ultrasons sont plus brillants que son
-  aigu audible. « Brillance de l'original » ne veut donc pas toujours dire « plus brillant ».
+### v1 (first version)
+ESC-50 test (14 sounds, highs cut then compared with the full version pitched down): mean gap of
+8.7 dB at −12 and 8.0 dB at −24 (Éclat 50), against 10.9 / 10.5 dB for an advantaged exciter.
+Wood too bright by 10 to 17 dB.
+
+### Test with a true reference: CO-100K (Dec. 2026)
+96 kHz recording "Squishing Soaked Cornflakes" (CO-100K microphone): real ultrasound up to 40 kHz,
+33 dB above the noise. Input = excerpt converted to 48 kHz; reference = 96 kHz pitched down.
+- v1 was right in median within the verifiable zone, but **at 0, about +30 dB of highs above 12 kHz**
+  (rising slope extended over 2 octaves) and +6 dB on loud moments.
+  Listening: **aggressive, unpleasant saturation**. The median in dB hid this defect.
+- On this sound, setting 100 is darker than the truth: its ultrasound is brighter than its audible
+  highs. "Brightness of the original" does not always mean "brighter".
 
 ### v2
-1. Une seule pente pour tout le son (mesurée instant par instant, elle bruitait le mouvement).
-2. La pente prolongée ne monte jamais (au plus plate).
-3. Au-delà d'une octave au-dessus de la fin du contenu, l'aigu ajouté décroît de 12 dB/octave
-   (choix prudent : non vérifiable sans enregistrement 192 kHz).
+1. One slope for the whole sound (measured instant by instant, it made the motion noisy).
+2. The extended slope never rises (flat at most).
+3. Beyond one octave above the end of the content, the added highs fall by 12 dB/octave
+   (cautious choice: not verifiable without a 192 kHz recording).
 
-| | CO-100K −24, Éclat 0 : énergie 6–9 / 9–12 kHz | loudness | ESC-50, écart Éclat 50 à −12 / −24 |
+| | CO-100K −24, Éclat 0: energy 6–9 / 9–12 kHz | loudness | ESC-50, gap Éclat 50 at −12 / −24 |
 |---|---|---|---|
-| v1 | +6,5 / +5,8 dB | +8,4 LU | 8,7 / 8,2 dB |
-| v2 | +3,1 / +0,2 dB | +1,7 LU | 8,6 / 7,5 dB |
+| v1 | +6.5 / +5.8 dB | +8.4 LU | 8.7 / 8.2 dB |
+| v2 | +3.1 / +0.2 dB | +1.7 LU | 8.6 / 7.5 dB |
 
-À −12 sur CO-100K, v2 à 30–50 : énergie à ±0,5 dB de la vérité, loudness quasi identique.
-**Écoute : v2 nettement mieux que v1.**
-Reste : le mouvement suit moins bien qu'un exciter (corrélation 0,68 contre 0,69 à −24 et 0,77 à −12) ;
-bois encore trop brillant sur ESC-50 à −12.
+**Listening: v2 clearly better than v1.**
 
-### v3 (actuelle, déc. 2026)
-Écoute de la v2 contre la vraie référence 96k : « noisy, fuzzy, crunchy, comme un bit crusher » et
-« aigu qui ne colle pas au son, comme posé à côté ». Causes trouvées et corrigées :
-1. **Matière** : les grains de l'original (16 ms, superposés) rendaient denses et bruités des
-   craquements nets. Mesure de netteté (kurtosis, cornflakes secs) : vérité 16 / 27 (−24 / −12),
-   v2 12,8 / 17,0, **v3 17,3 / 29,1**. L'aigu est maintenant tiré du son descendu (SBR).
-2. **Chevauchement** : la reconstruction commençait à 60 % de la fin du contenu et ajoutait de
-   l'artificiel par-dessus du vrai son déjà complet (+2 à +6 dB). Elle commence maintenant
-   exactement à la fin du vrai contenu.
-3. **Détection** de cette fin : plafonnée à 20 kHz avant ; maintenant cherchée au-dessus du
-   plancher (bruit, dither, coupure), jusqu'à 0,47 × la fréquence d'échantillonnage.
+### v3 (current, Dec. 2026)
+Listening to v2 against the true 96k reference: "noisy, fuzzy, crunchy, like a bit crusher" and
+"highs that do not stick to the sound, as if set beside it". Causes found and fixed:
+1. **Material**: grains of the original (16 ms, overlapped) made sharp crackles dense and noisy.
+   Sharpness (kurtosis, dry cornflakes): truth 16 / 27 (−24 / −12), v2 12.8 / 17.0,
+   **v3 17.3 / 29.1**. The highs now come from the pitched-down sound (SBR).
+2. **Overlap**: reconstruction started at 60 % of the end of the content and added artificial
+   content over real, already complete sound (+2 to +6 dB). It now starts exactly at the end of
+   the real content.
+3. **Detection** of that end: capped at 20 kHz before; now searched above the floor (noise, dither,
+   cutoff), up to 0.47 × the sample rate.
 
-| Éclat 30 | suit le vrai mouvement −24 / −12 | écart moyen −24 / −12 |
+| Éclat 30 | follows the real motion −24 / −12 | mean gap −24 / −12 |
 |---|---|---|
-| CO-100K humide, v2 | 0,42 / 0,46 | 8,9 / 8,3 dB |
-| CO-100K humide, v3 | 0,60 / 0,64 | 7,9 / 7,0 dB |
-| CO-100K secs, v2 | 0,63 / 0,65 | 6,9 / 6,9 dB |
-| CO-100K secs, v3 | 0,78 / 0,82 | 5,8 / 5,3 dB |
+| CO-100K wet, v2 | 0.42 / 0.46 | 8.9 / 8.3 dB |
+| CO-100K wet, v3 | 0.60 / 0.64 | 7.9 / 7.0 dB |
+| CO-100K dry, v2 | 0.63 / 0.65 | 6.9 / 6.9 dB |
+| CO-100K dry, v3 | 0.78 / 0.82 | 5.8 / 5.3 dB |
 
-ESC-50 : aucune régression (Éclat 30 : 8,1 / 7,7 dB contre 8,5 / 7,8). Impact de pierre 192 kHz :
-au-delà de ~30 kHz l'original ne contient que du bruit de micro, référence fiable seulement
-jusqu'à ~7,5 kHz à −24.
-Reste : Éclat 30 encore un peu trop brillant (+3 à +6 dB) sur ces sons ; risque d'aigu métallique
-sur les sons à hauteur définie (la recopie ne respecte pas les rapports harmoniques ; variante
-possible : transposition à l'octave).
+ESC-50: no regression (Éclat 30: 8.1 / 7.7 dB against 8.5 / 7.8). 192 kHz stone impact: above
+~30 kHz the original holds only microphone noise, so the reference is reliable only up to
+~7.5 kHz at −24.
+
+### v4 candidate: junction EQ (`--junction`, not default yet)
+Listening: "a hole in the spectrum, a disconnection between the 2 layers". Measured at 1/24 octave
+(dry cornflakes, right channel, Éclat 30): a dip of −3.5 dB near 6 kHz at −24 and −1.1 dB near
+11 kHz at −12. With the junction EQ: −0.8 / −0.2 dB. The low mids are identical to the truth
+(150 Hz – 5 kHz): no real low-mid hole. Above the junction the highs are still +2 dB (−24) and
++3…+6 dB (−12) too loud at Éclat 30. Waiting for bench results before making it the default.
 
 ## Tests
-- `tests/test_esc50.py` : `ESC50=/chemin/vers/ESC-50/audio python tests/test_esc50.py`
-  (14 sons du dépôt https://github.com/karolpiczak/ESC-50).
-- `tests/test_co100k.py son_96k.wav [debut_s ...]` : test avec vraie référence ; mesure aussi
-  l'énergie par bande et la loudness (`pyloudnorm`, facultatif). Les fichiers audio ne sont pas dans le dépôt.
+- `tests/test_esc50.py`: `ESC50=/path/to/ESC-50/audio python tests/test_esc50.py`
+  (14 sounds from https://github.com/karolpiczak/ESC-50).
+- `tests/test_co100k.py sound_96k.wav [start_s ...]`: test with a true reference; also measures
+  energy per band and loudness (`pyloudnorm`, optional). Audio files are not in the repository.
 
-## Prochaines étapes
-1. Essayer le script REAPER sur un vrai projet (Mac) et remonter la console en cas d'erreur.
-2. Écouter la v3 sur des sons à hauteur définie (voix, objets résonants) ; si métallique,
-   essayer la transposition harmonique.
-3. Revoir le réglage par défaut (Éclat 30 un peu trop brillant sur les sons testés).
-4. Vérifier au-dessus de 12 kHz avec un enregistrement 192 kHz.
-5. Comparer à AudioSR (licence MIT).
-6. Plus tard : mode restauration sans référence (sons ternes), même moteur.
+## Next steps
+1. Bench sessions in REAPER on several 96/192 kHz sounds; decide on the junction EQ and the default amount.
+2. Listen to v3 on pitched sounds (voices, resonant objects); if metallic, try harmonic transposition.
+3. Check above 12 kHz with a 192 kHz recording holding real ultrasound.
+4. Compare with AudioSR (MIT licence).
+5. Later: restoration mode without reference (dull sounds), same engine.

@@ -1,0 +1,81 @@
+# Éclat
+
+Outil hors ligne pour sound designer. Quand on descend un son en varispeed, l'aigu se vide.
+Éclat analyse l'original et reconstruit l'aigu manquant, en restant calé sur le mouvement du son.
+
+Fin du contenu d'un fichier à 48 kHz après descente : 12 kHz à −12 demi-tons, 6 kHz à −24.
+
+**Limite de fond :** les vrais ultrasons n'ont jamais été enregistrés dans un fichier à 48 kHz.
+Le résultat est une estimation plausible, pas une restauration exacte.
+
+## Principe
+1. Descendre le son (varispeed).
+2. Mesurer, bande par bande (bandes ERB), le niveau et le mouvement de l'aigu, étirés dans le temps.
+3. Remplir le trou avec de **vrais grains aigus de l'original**, gardés à leur hauteur d'origine et
+   calés sur ce mouvement. Rien n'est synthétisé.
+4. Réglage `eclat` : 0 = prolonge la pente du son descendu (gros objet, « naturel ») ;
+   100 = garde la brillance de l'original (« référence »).
+
+## Utilisation
+- Dans REAPER : `reaper/Eclat_Reconstruct_highs_after_pitch_down.lua` (voir plus bas).
+- En ligne de commande :
+  `python eclat.py entree.wav sortie.wav --demi-tons -24 --eclat 30 [--graine 0] [--debut 1.5 --duree 3]`
+- Dépendances : Python 3, `numpy`, `scipy`, `soundfile` (`python3 -m pip install numpy scipy soundfile`).
+- Mono et stéréo (chaque canal est traité à part). Le fichier d'origine n'est jamais modifié.
+
+### Script REAPER (version 0.1)
+Sélectionner un ou plusieurs items audio, lancer l'action. Une boîte demande les demi-tons,
+le réglage Éclat et la variation. Le calcul tourne en arrière-plan (petite fenêtre de suivi, REAPER
+reste utilisable). Le rendu arrive sur une nouvelle piste « Éclat » sous la piste d'origine, à la même position.
+Le premier lancement cherche un Python qui a numpy/scipy/soundfile (Homebrew, /usr/local, /usr/bin
+sur Mac ; `py`/`python` sous Windows) ; sinon il demande le chemin. Répondre `o` à « Changer de
+Python ? » pour le redemander. Le script cherche `eclat.py` à côté de lui, puis dans `../eclat/`.
+Pas encore pris en compte : vitesse de lecture de la take, volume, fondus et FX de l'item ;
+les sources en section ou inversées (faire « Glue » avant).
+
+## Historique des validations
+
+### v1 (première version)
+Test ESC-50 (14 sons, aigu coupé puis comparé à la version complète descendue) : écart moyen de
+8,7 dB à −12 et 8,0 dB à −24 (Éclat 50), contre 10,9 / 10,5 dB pour un exciter avantagé.
+Bois trop brillant de 10 à 17 dB. L'élargissement des limites de pente (en cours à l'époque)
+n'a rien changé de mesurable.
+
+### Test avec vraie référence : CO-100K (déc. 2026)
+Enregistrement 96 kHz « Squishing Soaked Cornflakes » (micro CO-100K) : de vrais ultrasons jusqu'à
+40 kHz, 33 dB au-dessus du bruit. Entrée = extrait ramené à 48 kHz ; référence = 96 kHz descendu.
+- La v1 était juste en médiane dans la zone vérifiable, mais **à 0, environ +30 dB d'aigu au-dessus
+  de 12 kHz** (pente montante prolongée sur 2 octaves) et +6 dB sur les moments forts.
+  À l'écoute : **agressif, saturation désagréable**. La médiane en dB cachait ce défaut.
+- Sur ce son, le réglage 100 est plus sombre que la vérité : ses ultrasons sont plus brillants que son
+  aigu audible. « Brillance de l'original » ne veut donc pas toujours dire « plus brillant ».
+
+### v2 (actuelle)
+1. Une seule pente pour tout le son (mesurée instant par instant, elle bruitait le mouvement).
+2. La pente prolongée ne monte jamais (au plus plate).
+3. Au-delà d'une octave au-dessus de la fin du contenu, l'aigu ajouté décroît de 12 dB/octave
+   (choix prudent : non vérifiable sans enregistrement 192 kHz).
+
+| | CO-100K −24, Éclat 0 : énergie 6–9 / 9–12 kHz | loudness | ESC-50, écart Éclat 50 à −12 / −24 |
+|---|---|---|---|
+| v1 | +6,5 / +5,8 dB | +8,4 LU | 8,7 / 8,2 dB |
+| v2 | +3,1 / +0,2 dB | +1,7 LU | 8,6 / 7,5 dB |
+
+À −12 sur CO-100K, v2 à 30–50 : énergie à ±0,5 dB de la vérité, loudness quasi identique.
+**Écoute : v2 nettement mieux que v1.**
+Reste : le mouvement suit moins bien qu'un exciter (corrélation 0,68 contre 0,69 à −24 et 0,77 à −12) ;
+bois encore trop brillant sur ESC-50 à −12.
+
+## Tests
+- `tests/test_esc50.py` : `ESC50=/chemin/vers/ESC-50/audio python tests/test_esc50.py`
+  (14 sons du dépôt https://github.com/karolpiczak/ESC-50).
+- `tests/test_co100k.py son_96k.wav [debut_s ...]` : test avec vraie référence ; mesure aussi
+  l'énergie par bande et la loudness (`pyloudnorm`, facultatif). Les fichiers audio ne sont pas dans le dépôt.
+
+## Prochaines étapes
+1. Essayer le script REAPER sur un vrai projet (Mac) et remonter la console en cas d'erreur.
+2. Mouvement de l'aigu ajouté : rattraper l'exciter, surtout sur les transitoires et le bois.
+3. Séparer le réglage de brillance et la quantité de reconstruction.
+4. Vérifier au-dessus de 12 kHz avec un enregistrement 192 kHz.
+5. Comparer à AudioSR (licence MIT).
+6. Plus tard : mode restauration sans référence (sons ternes), même moteur.

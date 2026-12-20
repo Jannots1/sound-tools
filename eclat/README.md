@@ -51,7 +51,7 @@ For honest A/B tests against the **truth**. Select an item whose file is 88.2 kH
 contains ultrasound, run the action:
 - `bench.py` builds REF = the full-resolution excerpt pitched down (real ultrasound brought down),
   and the versions to compare, made from the same excerpt converted to 48 kHz: pitched only (hidden
-  anchor), v3, v3 + junction, v3 + junction with highs −4 dB (edit `VERSIONS` in `bench.py` to test
+  anchor), v3, v3 + junction, v3 + junction with highs −4 dB, v2 grains as a control (edit `VERSIONS` in `bench.py` to test
   others). All are loudness matched (K-weighted, same active blocks for every file; BS.1770 gating
   was mismatching short impacts by up to 1.7 dB), then share one gain with peaks at −1 dBFS or less.
 - They arrive in **one item, one take per version**, on a new track. Press **T** (next take) while

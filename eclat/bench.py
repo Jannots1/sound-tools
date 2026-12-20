@@ -36,7 +36,10 @@ VERSIONS = [
     ('v3',                            dict(material='body', junction=False)),
     ('v3 + junction',                 dict(material='body', junction=True)),
     ('v3 + junction, highs -4 dB',    dict(material='body', junction=True, highs_db=-4)),
+    ('v2 grains, old',                dict(material='grains', junction=False)),
 ]
+# Options: material body|grains|mix, junction True/False, highs_db (gain on the added highs),
+# eclat_scale (multiplies the Eclat setting chosen in the dialog).
 
 def to48(x, sr):
     q = Fraction(SR, int(sr)).limit_denominator(1000)
@@ -62,7 +65,7 @@ def _job(a):
     c, st, ec, seed, opts = a
     if opts.get('kind') == 'pitched':
         return eclat.pitch_down(c, 2**(-st/12))
-    y, H = eclat.reconstruct(c, SR, st, ec, seed, None, opts['material'], opts['junction'])
+    y, H = eclat.reconstruct(c, SR, st, ec*opts.get('eclat_scale', 1), seed, None, opts['material'], opts['junction'])
     return y+H*10**(opts.get('highs_db', 0)/20)
 
 def measures(z, T, gap, zone):

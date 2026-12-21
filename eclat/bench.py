@@ -37,8 +37,9 @@ VERSIONS = [
     ('v3 + junction',                 dict(material='body', junction=True)),
     ('v3 + junction, highs -4 dB',    dict(material='body', junction=True, highs_db=-4)),
     ('v2 grains, old',                dict(material='grains', junction=False)),
+    ('harmonic + junction',           dict(material='harmonic', junction=True)),
 ]
-# Options: material body|grains|mix, junction True/False, highs_db (gain on the added highs),
+# Options: material body|harmonic|grains|mix, junction True/False, highs_db (gain on the added highs),
 # eclat_scale (multiplies the Eclat setting chosen in the dialog).
 
 def to48(x, sr):

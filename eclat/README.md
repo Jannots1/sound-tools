@@ -32,9 +32,9 @@ The result is a plausible estimate, not an exact restoration.
   7 s instead of 19 s. A block-wise envelope computation (another 2× faster) was rejected: it
   changed the added highs (difference at −27…−30 dB).
 
-### REAPER script (version 0.5)
+### REAPER script (version 0.6)
 Select one or more audio items and run the action. A dialog asks for the semitones, the Éclat
-setting, the variation (seed), separate layers and the junction EQ. Processing runs in the background
+setting, the variation (seed), separate layers, the junction EQ and the material (body or harmonic). Processing runs in the background
 (small progress window, REAPER stays usable). The render lands on a new "Éclat" track below the
 source track, at the same position.
 **Separate layers** (yes by default): two tracks, the pitched-down sound and the rebuilt highs alone
@@ -51,7 +51,7 @@ For honest A/B tests against the **truth**. Select an item whose file is 88.2 kH
 contains ultrasound, run the action:
 - `bench.py` builds REF = the full-resolution excerpt pitched down (real ultrasound brought down),
   and the versions to compare, made from the same excerpt converted to 48 kHz: pitched only (hidden
-  anchor), v3, v3 + junction, v3 + junction with highs −4 dB, v2 grains as a control (edit `VERSIONS` in `bench.py` to test
+  anchor), v3, v3 + junction, v3 + junction with highs −4 dB, v2 grains as a control, harmonic + junction (edit `VERSIONS` in `bench.py` to test
   others). All are loudness matched (K-weighted, same active blocks for every file; BS.1770 gating
   was mismatching short impacts by up to 1.7 dB), then share one gain with peaks at −1 dBFS or less.
 - They arrive in **one item, one take per version**, on a new track. Press **T** (next take) while
@@ -123,6 +123,35 @@ Listening: "a hole in the spectrum, a disconnection between the 2 layers". Measu
 (150 Hz – 5 kHz): no real low-mid hole. Above the junction the highs are still +2 dB (−24) and
 +3…+6 dB (−12) too loud at Éclat 30. Waiting for bench results before making it the default.
 
+### v5 candidate: harmonic material (`--material harmonic`, not default yet)
+v3 copies the last octave of the body upwards by **fixed shifts in Hz**. On a pitched sound this puts
+the added highs between the harmonics, which can sound metallic. The harmonic material instead
+**transposes by octaves**: the analytic signal of the last octave is squared (phase doubled), then
+again for the next octave. Harmonics of f0 stay harmonics of f0; no analysis window, so attacks stay
+in place. Squaring also squares the envelope: dividing by sqrt(envelope × envelope smoothed over
+10 ms) keeps crackles about as sharp as the source.
+
+Synthetic harmonic sound at 96 kHz (f0 220 Hz, harmonics up to 45 kHz), share of the energy lying
+on the harmonics in the rebuilt zone:
+
+| | truth | v3 body | v2 grains | harmonic |
+|---|---|---|---|---|
+| −24 | 1.00 | 0.23 | 0.32 | **0.99** |
+| −12 | 1.00 | 0.24 | 0.32 | **0.94** |
+
+Crackle sharpness (kurtosis ratio, 1 = truth), Éclat 30 with junction EQ:
+
+| | dry −24 | dry −12 | dry −24 (other spot) | wet −24 | wet −12 | stone −24 |
+|---|---|---|---|---|---|---|
+| v3 body | 0.99 | 1.05 | 1.03 | 1.28 | 1.57 | 2.04 |
+| harmonic | 0.87 | 1.12 | 0.78 | 1.03 | 1.53 | 2.11 |
+
+Variants rejected: dividing by the envelope alone blurred crackles (0.6–0.7, the "fuzzy" direction
+of v2); no division made them far too spiky (up to 2.2). Motion following is the same as v3.
+ESC-50 at Éclat 30: 8.2 / 7.8 dB (−12 / −24) against 8.1 / 7.7 for v3, no regression.
+On the stone impact the measured zone is narrow (5.9–7.6 kHz) and harmonic is +4.4 dB against
++2.1 dB for v3. To be decided by listening (bench) on pitched and noisy sounds.
+
 ## Tests
 - `tests/test_esc50.py`: `ESC50=/path/to/ESC-50/audio python tests/test_esc50.py`
   (14 sounds from https://github.com/karolpiczak/ESC-50).
@@ -131,7 +160,7 @@ Listening: "a hole in the spectrum, a disconnection between the 2 layers". Measu
 
 ## Next steps
 1. Bench sessions in REAPER on several 96/192 kHz sounds; decide on the junction EQ and the default amount.
-2. Listen to v3 on pitched sounds (voices, resonant objects); if metallic, try harmonic transposition.
+2. Listen to harmonic vs body on pitched sounds (voices, resonant objects) and on crackles.
 3. Check above 12 kHz with a 192 kHz recording holding real ultrasound.
 4. Compare with AudioSR (MIT licence).
 5. Later: restoration mode without reference (dull sounds), same engine.

@@ -1,8 +1,9 @@
 -- @description Éclat: pitch a sound down (varispeed) and rebuild the lost high end
 -- @author Jannots1
--- @version 0.5
+-- @version 0.6
 -- @noindex
--- @changelog 0.5: English interface; engine eclat.py with English options; optional junction EQ.
+-- @changelog 0.6: Material field (body / harmonic: highs transposed by octaves, for pitched sounds).
+--   0.5: English interface; engine eclat.py with English options; optional junction EQ.
 --   0.4: engine eclat.py v3 (highs taken from the pitched-down sound, added only above the real content).
 --   0.3: separate layers (pitched-down sound + highs only, exact sum); channels processed in parallel.
 --   0.2: offers to install numpy/scipy/soundfile when Python lacks them.
@@ -18,6 +19,7 @@
 --   Éclat setting: 0 = follows the natural slope of the pitched-down sound (big object),
 --                  100 = keeps the brightness of the original.
 --   Junction EQ (test): smooths the join between the real content and the rebuilt highs.
+--   Material: body (default) or harmonic (test: keeps harmonics in tune on pitched sounds).
 --   Requires Python 3 with numpy, scipy and soundfile
 --     (python3 -m pip install numpy scipy soundfile).
 --   eclat.py is looked for next to this script, then in ../eclat/ (sound-tools repository).
@@ -131,22 +133,24 @@ local function ask_settings()
   local function get(key, default)
     local v = reaper.GetExtState(EXT, key); return v ~= "" and v or default
   end
-  local ok, csv = reaper.GetUserInputs(TITLE, 6,
-    "Semitones (negative),Éclat 0 (natural) to 100 (original),Variation (seed),Separate layers? (y/n),Junction EQ? (y/n),Change Python? (y/n),extrawidth=120",
+  local ok, csv = reaper.GetUserInputs(TITLE, 7,
+    "Semitones (negative),Éclat 0 (natural) to 100 (original),Variation (seed),Separate layers? (y/n),Junction EQ? (y/n),Material (body/harmonic),Change Python? (y/n),extrawidth=120",
     table.concat({ get("semitones", "-24"), get("eclat", "30"), get("seed", "0"),
-                   get("layers", "y"), get("junction", "n"), "n" }, ","))
+                   get("layers", "y"), get("junction", "n"), get("material", "body"), "n" }, ","))
   if not ok then return nil end
-  local s1, s2, s3, s4, s5, s6 = csv:match("^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*)$")
+  local s1, s2, s3, s4, s5, s7, s6 = csv:match("^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*)$")
   local st, ec, sd = tonumber(s1), tonumber(s2), tonumber(s3)
   if not st or st >= 0 or st < -48 then reaper.MB("Semitones: a negative number (-1 to -48).", TITLE, 0) return nil end
   if not ec or ec < 0 or ec > 100 then reaper.MB("Éclat: a number from 0 to 100.", TITLE, 0) return nil end
   sd = math.floor(sd or 0)
-  local r = { semitones = st, eclat = ec, seed = sd, layers = yes(s4), junction = yes(s5), change_python = yes(s6) }
+  local mat = (s7 or ""):lower():match("^%s*h") and "harmonic" or "body"
+  local r = { semitones = st, eclat = ec, seed = sd, layers = yes(s4), junction = yes(s5), change_python = yes(s6), material = mat }
   reaper.SetExtState(EXT, "semitones", tostring(st), true)
   reaper.SetExtState(EXT, "eclat", tostring(ec), true)
   reaper.SetExtState(EXT, "seed", tostring(sd), true)
   reaper.SetExtState(EXT, "layers", r.layers and "y" or "n", true)
   reaper.SetExtState(EXT, "junction", r.junction and "y" or "n", true)
+  reaper.SetExtState(EXT, "material", mat, true)
   return r
 end
 
@@ -161,7 +165,7 @@ local function output_path(file, r)
   reaper.RecursiveCreateDirectory(folder, 0)
   local base = (file:match("([^/\\]+)$") or "sound"):gsub("%.[^%.]*$", "")
   local stem = string.format("%s_eclat_%sst_e%d%s", base, short(tostring(r.semitones)),
-    math.floor(r.eclat + .5), r.junction and "_j" or "")
+    math.floor(r.eclat + .5), (r.junction and "_j" or "") .. (r.material == "harmonic" and "_h" or ""))
   local p, k = folder .. SEP .. stem .. ".wav", 1
   while exists(p) do k = k + 1; p = folder .. SEP .. stem .. "_" .. k .. ".wav" end
   return p
@@ -205,7 +209,7 @@ local function track_for(job, r, role, label, rank)
   dest = reaper.GetTrack(0, idx)
   local _, name = reaper.GetSetMediaTrackInfo_String(job.track, "P_NAME", "", false)
   reaper.GetSetMediaTrackInfo_String(dest, "P_NAME", string.format("Éclat %g st · %d%s%s%s", r.semitones,
-    math.floor(r.eclat + .5), r.junction and " · junction" or "", label ~= "" and (" · " .. label) or "",
+    math.floor(r.eclat + .5), (r.junction and " · junction" or "") .. (r.material == "harmonic" and " · harmonic" or ""), label ~= "" and (" · " .. label) or "",
     name ~= "" and (" · " .. name) or ""), true)
   eclat_tracks[job.track][role] = dest
   return dest
@@ -270,7 +274,8 @@ local function launch(job, r, py, script_py)
   local cmd = table.concat({ q(py), q(script_py), q(job.file), q(job.out),
     "--semitones", tostring(r.semitones), "--eclat", tostring(r.eclat), "--seed", tostring(r.seed),
     "--start", string.format("%.6f", job.start), "--duration", string.format("%.6f", job.dur),
-    "--status", q(job.status), r.layers and "--layers" or "", r.junction and "--junction" or "" }, " ")
+    "--status", q(job.status), r.layers and "--layers" or "", r.junction and "--junction" or "",
+    "--material", r.material }, " ")
   reaper.ExecProcess(cmd, IS_WIN and -2 or -1)   -- do not wait; -2 = minimized window on Windows
   job.t0 = reaper.time_precise()
 end

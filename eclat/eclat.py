@@ -5,7 +5,7 @@ Usage: python eclat.py input.wav output.wav --semitones -24 --eclat 30 [--seed 0
        [--status file.txt]            status file read by the REAPER script
        [--layers]                     also writes output_pitched.wav and output_highs.wav (32-bit float):
                                       their sum is exactly the render; set the highs level with a fader
-       [--material body|grains|mix]   where the highs come from (default: body)
+       [--material body|harmonic|grains|mix]  where the highs come from (default: body)
        [--junction]                   fills the dip where body and highs meet (experimental)
 eclat 0   = extends the natural slope of the pitched-down sound (bigger object)
 eclat 100 = restores the high-end balance of the original (same brightness as before the pitch)
@@ -13,6 +13,8 @@ Version 3: the highs are taken from the PITCHED-DOWN sound itself (its last band
 SBR principle), so they keep the attacks and sharp crackles of the body. They are only added above
 the end of the real content. The extended slope never rises; more than one octave above the end of
 the content, the added highs roll off at 12 dB per octave.
+--material harmonic (test): the same highs transposed by octaves instead of shifted, so that
+harmonics stay harmonic on pitched sounds (voices, resonant objects).
 """
 import sys
 
@@ -32,7 +34,7 @@ if __name__ == '__main__': _status('running\nloading Python')
 try:
     import argparse, traceback, os
     import numpy as np, soundfile as sf
-    from scipy.signal import butter, sosfiltfilt, resample, oaconvolve
+    from scipy.signal import butter, sosfiltfilt, resample, oaconvolve, hilbert
 except ImportError as e:
     _status(f"error\nMissing Python module: {e.name}\nInstall it: python3 -m pip install numpy scipy soundfile")
     raise
@@ -104,6 +106,25 @@ def body_highs(y, sr, gap, top):
         out += np.fft.irfft(Y, n); k += 1
     return out
 
+def harmonic_highs(y, sr, gap, top):
+    """Highs from the PITCHED-DOWN sound, transposed up by octaves: the analytic signal z of its
+    last octave is squared (phase doubled: one octave up), then again for the next octave.
+    Harmonics of f0 stay on harmonics of f0 (body_highs shifts them by a fixed number of Hz, which
+    can sound metallic on pitched sounds). No analysis window, so attacks stay in place.
+    Squaring also squares the envelope; dividing by sqrt(envelope * envelope smoothed over 10 ms)
+    keeps crackles about as sharp as the source (measured: dividing by the envelope alone blurred
+    them, not dividing at all made them far too spiky)."""
+    a, b = gap*.475, gap*.95
+    cur = band(y, a, b, sr); out = np.zeros(len(y))
+    while a*2 < min(top, sr*.48):
+        z = hilbert(cur); m = np.abs(z)
+        slow = np.sqrt(np.maximum(smooth(m**2, int(.01*sr)), 0))
+        g = np.sqrt(m*slow)
+        d = np.real(z*z)/(g+1e-9*g.max()+1e-30)
+        a, b = a*2, b*2
+        cur = band(d, a, min(b, sr*.49), sr); out += cur
+    return out
+
 def junction_eq(y, H, sr, gap, a=.8, b=1.3):
     """Body / highs junction: the top of the pitched-down sound rolls off gradually (anti-aliasing
     filters) while the added highs rise. FIXED equalisation of the highs, limited to [a*gap, b*gap],
@@ -135,8 +156,8 @@ def reconstruct(x, sr, semitones, eclat, seed=0, info=None, material='body', jun
     if material == 'grains':
         M = grains(x, sr, r, N, f0*.8, np.random.default_rng(seed))
     else:
-        Mb = body_highs(y, sr, gap, top)
-        if material == 'body': M = Mb
+        Mb = harmonic_highs(y, sr, gap, top) if material == 'harmonic' else body_highs(y, sr, gap, top)
+        if material in ('body', 'harmonic'): M = Mb
         else:   # mix: texture of the original + coherence of the body
             Mg = grains(x, sr, r, N, f0*.8, np.random.default_rng(seed)); beta = .5
             hp = lambda z: np.sqrt((band(z, gap, min(top, sr*.47), sr)**2).mean())+1e-12
@@ -185,8 +206,9 @@ def main():
     p.add_argument('--start', type=float, default=0., help='start of the excerpt in the file (s)')
     p.add_argument('--duration', type=float, default=0., help='length of the excerpt (s); 0 = to the end')
     p.add_argument('--status', help='status file (running / ok / error) for REAPER')
-    p.add_argument('--material', choices=['body', 'grains', 'mix'], default='body',
-                   help='where the highs come from: body = pitched-down sound (default), grains = original, mix')
+    p.add_argument('--material', choices=['body', 'harmonic', 'grains', 'mix'], default='body',
+                   help='where the highs come from: body = pitched-down sound shifted up (default), '
+                        'harmonic = pitched-down sound transposed by octaves, grains = original, mix')
     p.add_argument('--junction', action='store_true', help='fill the dip where body and highs meet (experimental)')
     p.add_argument('--layers', action='store_true', help='also write the pitched-down sound and the highs alone (32-bit float)')
     a = p.parse_args()

@@ -13,6 +13,9 @@ Tools for recording, naming and tagging sounds with the **Universal Category Sys
 | `reaper/` | `Batch_Clean_Unused_Audio.lua` | Batch version of *Clean current project directory* + *Remove selected files*: finds every `.rpp` under a folder and removes the audio files no project uses (Recycle Bin, move to `_Unused_Audio`, or delete). See [Batch clean unused audio](#batch-clean-unused-audio). |
 | `reaper/` | `AudioSuite.lua` | Pro Tools AudioSuite-style window: preview, bypass and render a plugin on the selected items, or only on the time selection inside them, without splitting. See [AudioSuite](#audiosuite). |
 | `reaper/` | `PitchContour_Transfer.lua` | Transfers the pitch, volume, low-pass, high-pass and 3-band EQ curves of a recorded voice to a robot / synthetic voice as editable envelopes. See [Pitch contour transfer](#pitch-contour-transfer). |
+| `reaper/` | `Eclat_Reconstruct_highs_after_pitch_down.lua` | Éclat (work in progress): pitches the selected items down (varispeed) and rebuilds the missing highs with `eclat/eclat.py` (Python: numpy, scipy, soundfile), offline. The render lands on a new track (optionally as two layers: pitched sound + highs); the original is untouched. See [`eclat/README.md`](eclat/README.md). |
+| `reaper/` | `Eclat_Bench.lua` | Éclat listening bench: from a 88.2 kHz+ recording with real ultrasound, builds the true reference and the Éclat versions in one item (one take each, blind option), then records ratings and measurements in a CSV. |
+| `eclat/` | `eclat.py`, `bench.py`, `tests/` | Éclat engine (Python), listening bench and validation tests (ESC-50, and a 96 kHz recording with real ultrasound as ground truth). |
 | `sound-ref-capture/` | `setup_gui.py` | Settings window for `sound_ref_capture.py` (`--setup`): template, projects folder, executables, OBS connection and scene. |
 | `sound-ref-capture/` | `capture_ui.py` | Start window (object name, REAPER project path, Unreal window to capture) and always-on-top REC window with a Stop button and a global stop hotkey. |
 | `sound-ref-capture/` | `SoundRef_Capture.bat` | Launcher for a Stream Deck **Open** action or a shortcut; the console stays open only on error. |
@@ -192,6 +195,23 @@ Unticking a curve leaves the envelope already written in place: delete it, or un
 - **The robot needs a pitch**: whispers, noise and heavy ring modulation or distortion cannot be shifted cleanly. Apply the pitch first, the robot effects after.
 - **Timing is not matched word by word**: if the robot says the line with another rhythm, line it up with stretch markers first, or split it and work phrase by phrase.
 - Little AlterBoy, élastique and ReaPitch do not react at the same speed (about 20 ms early to 20 ms late): correct with **Curve timing**.
+
+## Éclat (beta): rebuild the highs after a pitch-down
+
+`reaper/Eclat_Reconstruct_highs_after_pitch_down.lua` pitches the selected items down (varispeed) and
+rebuilds the high end that the pitch-down empties, offline, with `eclat/eclat.py`. The source item
+and file are untouched; the render lands on new tracks below. `reaper/Eclat_Bench.lua` is a blind
+listening bench against a true reference (needs a 88.2 kHz+ recording with real ultrasound).
+Details, method and measurements: [`eclat/README.md`](eclat/README.md).
+
+### Installation
+1. ReaPack: search "Eclat" and install. Both actions and the two Python files land in
+   `Scripts/sound-tools/Pitch/`.
+2. Python 3 must be installed (python.org, or Homebrew on Mac). On first run the main script finds
+   it and offers to install `numpy`, `scipy` and `soundfile`.
+3. Run "Eclat_Reconstruct_highs_after_pitch_down" once before the bench: it sets up Python for both.
+
+Beta: settings and defaults may still change after listening tests.
 
 ## Credits
 

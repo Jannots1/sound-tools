@@ -7,6 +7,7 @@ Usage: python eclat.py input.wav output.wav --semitones -24 --eclat 30 [--seed 0
                                       their sum is exactly the render; set the highs level with a fader
        [--material body|harmonic|grains|mix]  where the highs come from (default: body)
        [--junction]                   fills the dip where body and highs meet (experimental)
+       [--slope wide|last]            where the natural slope is measured (default: wide)
 eclat 0   = extends the natural slope of the pitched-down sound (bigger object)
 eclat 100 = restores the high-end balance of the original (same brightness as before the pitch)
 Version 3: the highs are taken from the PITCHED-DOWN sound itself (its last band, copied upwards,
@@ -147,7 +148,7 @@ def junction_eq(y, H, sr, gap, a=.8, b=1.3):
     G = np.interp(np.fft.rfftfreq(len(H), 1/sr), f, g)
     return np.fft.irfft(np.fft.rfft(H)*G, len(H))
 
-def reconstruct(x, sr, semitones, eclat, seed=0, info=None, material='body', junction=False):
+def reconstruct(x, sr, semitones, eclat, seed=0, info=None, material='body', junction=False, slope_range='wide'):
     """Returns (pitched-down sound, added highs); their sum is the render."""
     r = 2**(-semitones/12); y = pitch_down(x, r); N = len(y)
     top = content_ceiling(x, sr); gap = top/r                # end of the content after pitching down
@@ -164,7 +165,9 @@ def reconstruct(x, sr, semitones, eclat, seed=0, info=None, material='body', jun
             M = Mb/hp(Mb) + beta*Mg/hp(Mg)
     T = int(np.ceil(N/sr/HOP))
     # natural slope of the pitched-down sound, instant by instant, then one weighted value
-    bp = ierb(np.linspace(erb(gap/5), erb(gap*.85), 8)); fp = np.log2(np.sqrt(bp[1:]*bp[:-1]))
+    # slope_range 'wide': measured from gap/5 (about 2.3 octaves below the gap); 'last': from gap/2,
+    # the last octave only (follows sounds whose spectrum keeps steepening towards the top)
+    bp = ierb(np.linspace(erb(gap/2 if slope_range == 'last' else gap/5), erb(gap*.85), 8)); fp = np.log2(np.sqrt(bp[1:]*bp[:-1]))
     P = np.array([10*np.log10(energy(band(y, a, b, sr), sr, HOP, .03)[:T]/(b-a)) for a, b in zip(bp[:-1], bp[1:])])
     u = fp-fp.mean(); pi_ = (u[:, None]*(P-P.mean(0))).sum(0)/(u**2).sum(); w_ = 10**(P.max(0)/10)*(P.max(0) > P.max()-40); slope = np.clip((pi_*w_).sum()/w_.sum(), -45, 0)          # never a rising slope
     # fine motion of the big object: that of its last octave still present
@@ -192,8 +195,8 @@ def reconstruct(x, sr, semitones, eclat, seed=0, info=None, material='body', jun
     return y, H
 
 def _channel(job):
-    c, sr, st, ec, sd, mt, jc = job; i = {}
-    y, H = reconstruct(c, sr, st, ec, sd, i, mt, jc); return y, H, i
+    c, sr, st, ec, sd, mt, jc, sl = job; i = {}
+    y, H = reconstruct(c, sr, st, ec, sd, i, mt, jc, sl); return y, H, i
 
 def _write(path, Y, sr, subtype):
     tmp = path+'.part.wav'; sf.write(tmp, Y, sr, subtype=subtype); os.replace(tmp, path)
@@ -210,6 +213,9 @@ def main():
                    help='where the highs come from: body = pitched-down sound shifted up (default), '
                         'harmonic = pitched-down sound transposed by octaves, grains = original, mix')
     p.add_argument('--junction', action='store_true', help='fill the dip where body and highs meet (experimental)')
+    p.add_argument('--slope', choices=['wide', 'last'], default='wide',
+                   help='where the natural slope is measured: wide = about 2.3 octaves below the gap (default), '
+                        'last = last octave only (test: darker on sounds whose spectrum steepens towards the top)')
     p.add_argument('--layers', action='store_true', help='also write the pitched-down sound and the highs alone (32-bit float)')
     a = p.parse_args()
     if a.semitones >= 0: p.error('--semitones must be negative')
@@ -219,7 +225,7 @@ def main():
     X, sr = sf.read(a.input, start=d, frames=n, always_2d=True)
     if len(X) < sr*.05: raise ValueError('excerpt too short (under 50 ms)')
     _status(f'running\nprocessing {X.shape[1]} channel(s)')
-    jobs = [(c, sr, a.semitones, a.eclat, a.seed, a.material, a.junction) for c in X.T]
+    jobs = [(c, sr, a.semitones, a.eclat, a.seed, a.material, a.junction, a.slope) for c in X.T]
     if len(jobs) > 1:
         from concurrent.futures import ProcessPoolExecutor        # channels in parallel: same result
         with ProcessPoolExecutor(min(len(jobs), os.cpu_count() or 1)) as p: res = list(p.map(_channel, jobs))

@@ -32,9 +32,9 @@ The result is a plausible estimate, not an exact restoration.
   7 s instead of 19 s. A block-wise envelope computation (another 2× faster) was rejected: it
   changed the added highs (difference at −27…−30 dB).
 
-### REAPER script (version 0.6)
+### REAPER script (version 0.7)
 Select one or more audio items and run the action. A dialog asks for the semitones, the Éclat
-setting, the variation (seed), separate layers, the junction EQ and the material (body or harmonic). Processing runs in the background
+setting, the variation (seed), separate layers, the junction EQ, the material (body or harmonic) and the slope (wide or last). Processing runs in the background
 (small progress window, REAPER stays usable). The render lands on a new "Éclat" track below the
 source track, at the same position.
 **Separate layers** (yes by default): two tracks, the pitched-down sound and the rebuilt highs alone
@@ -51,7 +51,7 @@ For honest A/B tests against the **truth**. Select an item whose file is 88.2 kH
 contains ultrasound, run the action:
 - `bench.py` builds REF = the full-resolution excerpt pitched down (real ultrasound brought down),
   and the versions to compare, made from the same excerpt converted to 48 kHz: pitched only (hidden
-  anchor), v3, v3 + junction, v3 + junction with highs −4 dB, v2 grains as a control, harmonic + junction (edit `VERSIONS` in `bench.py` to test
+  anchor), v3, v3 + junction, v3 + junction with highs −4 dB, v2 grains as a control, harmonic + junction, v3 + junction with last-octave slope (edit `VERSIONS` in `bench.py` to test
   others). All are loudness matched (K-weighted, same active blocks for every file; BS.1770 gating
   was mismatching short impacts by up to 1.7 dB), then share one gain with peaks at −1 dBFS or less.
 - They arrive in **one item, one take per version**, on a new track. Press **T** (next take) while
@@ -152,6 +152,25 @@ ESC-50 at Éclat 30: 8.2 / 7.8 dB (−12 / −24) against 8.1 / 7.7 for v3, no r
 On the stone impact the measured zone is narrow (5.9–7.6 kHz) and harmonic is +4.4 dB against
 +2.1 dB for v3. To be decided by listening (bench) on pitched and noisy sounds.
 
+### Slope option (`--slope last`, not default yet)
+Two 192 kHz recordings sent by the user (dry leaves, lake water splash; real ultrasound up to ~39 and
+~75 kHz) showed every version far too bright at Éclat 30: +6…+7 dB (leaves) and +8…+10 dB (water) in
+the verifiable zone; "highs −4 dB" still +3 / +5 dB. Listening (leaves, blind): one version "balanced",
+one "too grainy", one "too bright". Cause: their spectrum keeps steepening towards the top
+(leaves: about −8 dB/oct two octaves below the gap, −15 near it, beyond −35 above), while the
+natural slope was measured over ~2.3 octaves below the gap. Even Éclat 100 (brightness of the original)
+is +9…+13 dB on these sounds: their ultrasound is much weaker than their audible highs.
+`--slope last` measures the slope on the last octave below the gap only. Energy gap, Éclat 30 + junction:
+
+| | water −24 / −12 | leaves −24 / −12 | dry −24 / −12 | wet −24 | stone −24 | tone −24 |
+|---|---|---|---|---|---|---|
+| wide (default) | +9.6 / +8.0 | +6.6 / +6.3 | +0.5 / +6.2 | −2.0 | +2.1 | +0.8 |
+| last | +5.2 / +4.4 | +2.9 / +2.7 | −0.4 / +5.8 | −1.7 | −0.3 | +0.6 |
+
+Better or equal on every real-ultrasound case. But ESC-50 (artificial: highs cut at 5 kHz, slope
+taken from the audible range) gets worse at −24: 8.7 dB against 7.7 (Éclat 30). Default kept until
+listening tests decide.
+
 ## Tests
 - `tests/test_esc50.py`: `ESC50=/path/to/ESC-50/audio python tests/test_esc50.py`
   (14 sounds from https://github.com/karolpiczak/ESC-50).
@@ -159,7 +178,8 @@ On the stone impact the measured zone is narrow (5.9–7.6 kHz) and harmonic is 
   energy per band and loudness (`pyloudnorm`, optional). Audio files are not in the repository.
 
 ## Next steps
-1. Bench sessions in REAPER on several 96/192 kHz sounds; decide on the junction EQ and the default amount.
+1. Bench sessions in REAPER on several 96/192 kHz sounds; decide on the junction EQ, the slope and the default amount
+   (on leaves and water every version is too bright).
 2. Listen to harmonic vs body on pitched sounds (voices, resonant objects) and on crackles.
 3. Check above 12 kHz with a 192 kHz recording holding real ultrasound.
 4. Compare with AudioSR (MIT licence).

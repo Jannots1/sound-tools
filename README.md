@@ -196,6 +196,23 @@ Unticking a curve leaves the envelope already written in place: delete it, or un
 - **Timing is not matched word by word**: if the robot says the line with another rhythm, line it up with stretch markers first, or split it and work phrase by phrase.
 - Little AlterBoy, élastique and ReaPitch do not react at the same speed (about 20 ms early to 20 ms late): correct with **Curve timing**.
 
+## Éclat (beta): rebuild the highs after a pitch-down
+
+`reaper/Eclat_Reconstruct_highs_after_pitch_down.lua` pitches the selected items down (varispeed) and
+rebuilds the high end that the pitch-down empties, offline, with `eclat/eclat.py`. The source item
+and file are untouched; the render lands on new tracks below. `reaper/Eclat_Bench.lua` is a blind
+listening bench against a true reference (needs a 88.2 kHz+ recording with real ultrasound).
+Details, method and measurements: [`eclat/README.md`](eclat/README.md).
+
+### Installation
+1. ReaPack: search "Eclat" and install. Both actions and the two Python files land in
+   `Scripts/sound-tools/Pitch/`.
+2. Python 3 must be installed (python.org, or Homebrew on Mac). On first run the main script finds
+   it and offers to install `numpy`, `scipy` and `soundfile`.
+3. Run "Eclat_Reconstruct_highs_after_pitch_down" once before the bench: it sets up Python for both.
+
+Beta: settings and defaults may still change after listening tests.
+
 ## Credits
 
 The UCS list belongs to the [Universal Category System](https://universalcategorysystem.com) project (Tim Nielsen, Justin Drury, Kai Paquin and contributors) and is freely distributed. It is included here for reference.

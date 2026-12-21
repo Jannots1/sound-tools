@@ -107,6 +107,15 @@
     </reapack>
   </category>
   <category name="Pitch">
+    <reapack name="Eclat_Reconstruct_highs_after_pitch_down.lua" type="script" desc="Eclat (beta): pitch a sound down (varispeed) and rebuild the lost high end, plus a blind listening bench">
+      <version name="0.6" author="Jannots1">
+        <changelog><![CDATA[First ReaPack release (beta). Offline engine eclat.py (Python 3 with numpy, scipy, soundfile; the script offers to install them). Separate layers (pitched sound + highs), optional junction EQ, material body or harmonic. Eclat_Bench: blind A/B test against a true reference built from a 88.2 kHz+ recording, ratings saved to a CSV.]]></changelog>
+        <source main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/Eclat_Reconstruct_highs_after_pitch_down.lua</source>
+        <source file="Eclat_Bench.lua" main="main">https://github.com/Jannots1/sound-tools/raw/main/reaper/Eclat_Bench.lua</source>
+        <source file="eclat.py">https://github.com/Jannots1/sound-tools/raw/main/eclat/eclat.py</source>
+        <source file="bench.py">https://github.com/Jannots1/sound-tools/raw/main/eclat/bench.py</source>
+      </version>
+    </reapack>
     <reapack name="PitchContour_Transfer.lua" type="script" desc="Pitch Contour Transfer (pitch, volume, filters and EQ of a reference voice -> target items)">
       <version name="1.4" author="Jannots1">
         <changelog><![CDATA[Initial release. Requires ReaImGui, and FabFilter Pro-Q 4 for the filters and EQ.]]></changelog>

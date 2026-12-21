@@ -1,7 +1,6 @@
 -- @description Éclat: pitch a sound down (varispeed) and rebuild the lost high end
 -- @author Jannots1
 -- @version 0.6
--- @noindex
 -- @changelog 0.6: Material field (body / harmonic: highs transposed by octaves, for pitched sounds).
 --   0.5: English interface; engine eclat.py with English options; optional junction EQ.
 --   0.4: engine eclat.py v3 (highs taken from the pitched-down sound, added only above the real content).

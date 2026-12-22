@@ -123,7 +123,8 @@ Features analyse(const Channels &x, double top, double sr) {
 // comes back again and again like a stutter. What was played is read from the best path so far, LAG
 // frames back, where the candidate paths have normally merged. Steady tones are exempt: there a return
 // is inaudible, and a needless change of piece is not.
-std::vector<long> matchPath(const Features &X, const Features &D, const std::vector<float> &tonal, double memory) {
+std::vector<long> matchPath(const Features &X, const Features &D, const std::vector<float> &tonal, double memory,
+                            const ProgressFn &progress) {
     constexpr long LAG = 48, STEP = 8;
     const long nT = X.frames, nD = D.frames, W = std::min(WINDOW, nD);
     const double INF = std::numeric_limits<double>::infinity();
@@ -138,6 +139,7 @@ std::vector<long> matchPath(const Features &X, const Features &D, const std::vec
     };
     long low = 0;
     for (long t = 0; t < nT; ++t) {
+        if (progress && t % 256 == 0) progress(double(t) / double(nT));
         if (t >= LAG && t % STEP == 0) {
             long q = low;
             for (long i = low; i < low + W; ++i) if (cost[std::size_t(i)] < cost[std::size_t(q)]) q = i;
@@ -210,6 +212,26 @@ std::vector<float> tonality(const Channels &x, double top, double sr) {
     return r;
 }
 
+// Rough cost of each stage, in seconds on a test machine.
+struct Costs {
+    int octaves; double donor, start, post;                      // post: per octave
+    double analysis = 0, match = 0, graft = 0;                   // of the current octave
+    double outFrames, sourceFrames, channels, ratio;
+    Costs(double out, double source, double ch, double K, int n)
+        : octaves(n), donor(0.3 + 0.8e-6 * source * ch), start(ch * (0.5 + 1.0e-6 * out)), post(ch * (0.2 + 0.45e-6 * out)),
+          outFrames(out), sourceFrames(source), channels(ch), ratio(K) {}
+    void setOctave(int j) {
+        const double n = outFrames * std::exp2(j + 1) / ratio;   // samples to match
+        analysis = 0.35e-6 * n * channels; graft = 0.65e-6 * n * channels;
+        match = 1.8e-8 * n / HOP * std::min(double(WINDOW), sourceFrames / HOP);
+    }
+    double total() {
+        double s = donor + start;
+        for (int j = 0; j < octaves; ++j) { setOctave(j); s += analysis + match + graft + post; }
+        return s;
+    }
+};
+
 struct Donor { Channels octave, below; Features features; std::vector<float> tonal; };   // prepared once, used for every octave
 
 Donor prepareDonor(const Channels &src, double top, double sr) {
@@ -217,10 +239,13 @@ Donor prepareDonor(const Channels &src, double top, double sr) {
 }
 
 // Octave top/2 .. top for x, whose content ends at top/2.
-Channels graftOctave(const Channels &x, const Donor &D, double top, double sr, double speed) {
+Channels graftOctave(const Channels &x, const Donor &D, double top, double sr, double speed, const Costs &cost, Stages &stages) {
     const long n = long(x[0].size()), nS = long(D.octave[0].size());
     const std::size_t ch = x.size();
-    const auto path = matchPath(analyse(x, top, sr), D.features, D.tonal, MEMORY * sr / (HOP * speed));
+    stages.next(cost.analysis);
+    const Features seen = analyse(x, top, sr);
+    const auto path = matchPath(seen, D.features, D.tonal, MEMORY * sr / (HOP * speed), stages.next(cost.match));
+    stages.next(cost.graft);
     const Channels ref = bandFilter(x, 0.35 * top, top / 2, sr);
     Channels out(ch, std::vector<double>(std::size_t(n), 0.0)), under = out;
     constexpr long FADE = 128;
@@ -269,14 +294,23 @@ double energy(const Channels &x) {
     return s;
 }
 
-Channels resampleAll(const Channels &x, double step, std::size_t n) {
+Channels resampleAll(const Channels &x, double step, std::size_t n, const ProgressFn &progress = {}) {
     ResamplerQuality q; q.zeroCrossings = 96;
     Channels y;
-    for (const auto &c : x) y.push_back(resample(c, step, n, q));
+    for (const auto &c : x) {
+        ProgressFn part;
+        if (progress) part = [&, done = double(y.size())](double f) { progress((done + f) / double(x.size())); };
+        y.push_back(resample(c, step, n, q, part));
+    }
     return y;
 }
 
 } // namespace
+
+double reconstructionSeconds(std::size_t outputFrames, std::size_t sourceFrames, std::size_t channels, double semitones) {
+    const double K = 1.0 / pitchRatio(semitones);
+    return Costs(double(outputFrames), double(sourceFrames), double(channels), K, int(std::ceil(std::log2(K) - 0.05))).total();
+}
 
 double contentTopHz(const AudioBuffer &s) {
     constexpr int N = 2048;
@@ -320,16 +354,20 @@ ReconstructionResult reconstructHighs(const AudioBuffer &pitched, const AudioBuf
     R.highs = AudioBuffer(ch, N, sr);
     if (!octaves || energy(source.channels) <= 0 || energy(R.base.channels) <= 0) { R.report = "nothing to rebuild"; return R; }
 
+    Costs cost(double(N), double(source.numFrames()), double(ch), K, octaves);
+    Stages stages(S.progress, cost.total());
+    stages.next(cost.donor);
     const Donor donor = prepareDonor(source.channels, top, sr);
     // x: the sound so far, sped up so that its content ends at top/2.
     double speed = K / 2;
-    Channels x = resampleAll(R.base.channels, speed, std::size_t(std::llround(double(N) / speed)));
+    Channels x = resampleAll(R.base.channels, speed, std::size_t(std::llround(double(N) / speed)), stages.next(cost.start));
     std::vector<double> centre{std::log2(junction)}, lift{0.0};
     const double baseEnergy = energy(R.base.channels);
     const double sourceBase = energy(bandFilter(source.channels, 0, junction, sr));
     for (int j = 0; j < octaves; ++j) {
-        const Channels h = graftOctave(x, donor, top, sr, speed);
-        const Channels layer = resampleAll(h, 1.0 / speed, N);
+        cost.setOctave(j);
+        const Channels h = graftOctave(x, donor, top, sr, speed, cost, stages);
+        const Channels layer = resampleAll(h, 1.0 / speed, N, stages.next(cost.post));
         for (std::size_t c = 0; c < ch; ++c) for (std::size_t i = 0; i < N; ++i) R.highs.channels[c][i] += layer[c][i];
         // Distance to the balance of the source, for the brightness control.
         const double lo = junction * std::exp2(j), hi = std::min(20000.0, 2 * lo);

@@ -1,5 +1,7 @@
 // Test suite: run with ctest -j or ./epe_tests (everything) or ./epe_tests 0 4 (one quarter). No external framework.
+#include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -12,6 +14,7 @@
 #include "analysis/Onset.h"
 #include "app/Benchmark.h"
 #include "app/CommandLine.h"
+#include "app/ProgressBar.h"
 #include "app/TestSignals.h"
 #include "core/AudioFile.h"
 #include "pitch/IPitchEngine.h"
@@ -315,6 +318,46 @@ int main(int argc, char **argv) {
         PitchSettings s; s.semitones = -48;
         const auto r = reconstructHighs(createEngine("sel-transient")->process(in, s), in, -48);
         for (double v : r.highs.channels[0]) if (!std::isfinite(v)) { CHECK(false, "non-finite sample"); break; }
+    });
+
+    test("progress: advances steadily to the end and leaves the sound alone", [&] {
+        const AudioBuffer in = crackles(1.0, 2, 0);
+        std::mutex m; std::vector<double> seen;
+        const ProgressFn listen = [&](double f) { std::lock_guard<std::mutex> l(m); seen.push_back(f); };
+        auto check = [&](const std::string &what) {
+            std::sort(seen.begin(), seen.end());
+            double gap = seen.empty() ? 1.0 : std::max(seen.front(), 1.0 - seen.back());
+            for (std::size_t i = 1; i < seen.size(); ++i) gap = std::max(gap, seen[i] - seen[i - 1]);
+            CHECK(!seen.empty() && seen.front() >= 0 && seen.back() <= 1, what << ": out of range");
+            CHECK(gap < 0.3, what << ": jumps by " << 100 * gap << " points");
+            seen.clear();
+        };
+        for (const std::string id : {"varispeed", "sel-transient", "sel-tonal"}) {
+            PitchSettings quiet; quiet.semitones = -36;
+            PitchSettings heard = quiet; heard.progress = listen;
+            const auto b = createEngine(id)->process(crackles(1.0, 2, 0), heard);
+            check(id);
+            CHECK(b.channels == createEngine(id)->process(in, quiet).channels, id << ": different sound");
+        }
+        PitchSettings s; s.semitones = -36;
+        const AudioBuffer low = createEngine("varispeed")->process(in, s);
+        ReconstructionSettings heard; heard.progress = listen;
+        const auto r = reconstructHighs(low, in, -36, heard);
+        check("highs");
+        CHECK(r.highs.channels == reconstructHighs(low, in, -36).highs.channels, "highs: different sound");
+    });
+
+    test("progress bar: what it shows", [&] {
+        std::ostringstream shown;
+        { ProgressBar bar(shown, true, "x"); bar.set(0.5); bar.set(0.2); bar.finish(); }
+        CHECK(shown.str().find("100%  finished in ") != std::string::npos, "no end: " << shown.str());
+        shown.str("");
+        { ProgressBar bar(shown, true, "x"); bar.set(1.0); std::this_thread::sleep_for(std::chrono::milliseconds(400)); }
+        CHECK(shown.str().find("99%") != std::string::npos && shown.str().find("100%") == std::string::npos, "claims success without finish(): " << shown.str());
+        shown.str("");
+        { ProgressBar bar(shown, false, "x"); bar.set(0.5); bar.finish(); }
+        CHECK(shown.str().empty(), "writes although hidden");
+        CHECK(duration(7.2) == "8 s" && duration(125) == "2 min 05 s", duration(7.2) << ", " << duration(125));
     });
 
     test("dropped files: questions, defaults, names, no overwriting", [&] {

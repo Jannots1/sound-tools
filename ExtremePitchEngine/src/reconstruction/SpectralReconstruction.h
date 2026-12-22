@@ -13,6 +13,7 @@
 // It is a plausible continuation, not a recovery of information that was never recorded.
 #include <string>
 #include "core/AudioBuffer.h"
+#include "core/Progress.h"
 
 namespace epe {
 
@@ -20,6 +21,7 @@ struct ReconstructionSettings {
     // 0: natural slope. The level falls a little faster with every octave, as measured on recordings
     // made at 96 and 192 kHz: a bigger object, darker. 100: the spectral balance of the source.
     double brightness = 0.0;
+    ProgressFn progress;              // optional
 };
 
 struct ReconstructionResult {
@@ -33,6 +35,9 @@ struct ReconstructionResult {
 // pitched: any engine's output for `source` at `semitones`. Both at 48 kHz with the same channels.
 ReconstructionResult reconstructHighs(const AudioBuffer &pitched, const AudioBuffer &source, double semitones,
                                       const ReconstructionSettings &settings = {});
+
+// Rough processing time, in seconds on a test machine (see IPitchEngine::estimatedSeconds).
+double reconstructionSeconds(std::size_t outputFrames, std::size_t sourceFrames, std::size_t channels, double semitones);
 
 // Highest frequency (at most 20 kHz) with real content: detects a brick-wall cut, as left by lossy codecs.
 double contentTopHz(const AudioBuffer &source);

@@ -3,6 +3,7 @@
 // Used for varispeed (pitch and duration change together) and sample-rate conversion.
 #include <cstddef>
 #include <vector>
+#include "core/Progress.h"
 
 namespace epe {
 
@@ -16,6 +17,6 @@ struct ResamplerQuality {
 // Reads x at positions t_n = n * step (in input samples), n = 0 .. outLength-1.
 // step < 1 slows the signal down (varispeed down); step > 1 lowers the sample rate.
 std::vector<double> resample(const std::vector<double> &x, double step, std::size_t outLength,
-                             const ResamplerQuality &q = {});
+                             const ResamplerQuality &q = {}, const ProgressFn &progress = {});
 
 } // namespace epe

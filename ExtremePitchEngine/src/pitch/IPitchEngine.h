@@ -20,6 +20,10 @@ public:
     // Offline processing of a whole buffer. Output is time-aligned with the input
     // (latency removed); for varispeed, output time = input time / pitch ratio.
     virtual std::string report() const { return {}; }   // what the last process() did, if of interest
+    // Rough processing time, in seconds on a test machine; only used to share out the progress bar.
+    virtual double estimatedSeconds(std::size_t frames, std::size_t channels, const PitchSettings &settings) const {
+        return 0.45e-6 * double(frames * channels) / pitchRatio(settings.semitones);
+    }
     virtual AudioBuffer process(const AudioBuffer &input, const PitchSettings &settings) = 0;
 };
 

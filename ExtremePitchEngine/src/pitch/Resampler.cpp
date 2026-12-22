@@ -21,7 +21,7 @@ double besselI0(double x) {
 } // namespace
 
 std::vector<double> resample(const std::vector<double> &x, double step, std::size_t outLength,
-                             const ResamplerQuality &q) {
+                             const ResamplerQuality &q, const ProgressFn &progress) {
     std::vector<double> y(outLength, 0.0);
     if (x.empty() || outLength == 0) return y;
     const double pi = std::numbers::pi;
@@ -58,6 +58,7 @@ std::vector<double> resample(const std::vector<double> &x, double step, std::siz
         for (std::size_t i = 0; i < width; ++i)
             bank[p * width + i] = kernel(double(p) * step - (double(i) - double(reach)));
     for (std::size_t m = 0; m < outLength; ++m) {
+        if (progress && (m & 0x7fff) == 0) progress(double(m) / double(outLength));
         const double t = double(m) * step;
         const long long centre = static_cast<long long>(std::floor(t));
         const long long k0 = std::max(0LL, centre - reach);

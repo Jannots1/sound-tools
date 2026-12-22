@@ -58,7 +58,7 @@ struct Features {
     const float *at(int f) const { return &bands[std::size_t(f) * BANDS]; }
 };
 
-Features analyse(const AudioBuffer &v, double topHz) {
+Features analyse(const AudioBuffer &v, double topHz, const ProgressFn &progress) {
     Features F;
     const long n = long(v.numFrames());
     F.frames = int(n / HOP) + 1;
@@ -75,8 +75,10 @@ Features analyse(const AudioBuffer &v, double topHz) {
     for (int i = 0; i < FFT; ++i) win[std::size_t(i)] = 0.5 - 0.5 * std::cos(2 * PI * (i + 0.5) / FFT);
     std::vector<double> lin(F.bands.size(), 0.0), lev(F.level.size(), 0.0);
     std::vector<std::complex<double>> z(FFT);
+    double done = 0;
     for (const auto &x : v.channels)
         for (int f = 0; f < F.frames; ++f) {
+            if (progress && f % 256 == 0) progress((done += 256) / double(F.frames) / double(v.numChannels()));
             const long s = long(f) * HOP - FFT / 2;
             for (int i = 0; i < FFT; ++i) {
                 const long p = s + i;
@@ -134,7 +136,7 @@ struct Segment {
 };
 
 std::vector<Segment> planPath(const Features &F, long outFrames, double speed /* varispeed frames per output frame */,
-                              const Strategy &P0) {
+                              const Strategy &P0, const ProgressFn &progress) {
     const double LEAD = 5, LAG = P0.maxLag;  // output frames (10 ms): allowed advance / delay
     const double JUMP = P0.jump, DISSIM = P0.dissim;
     constexpr int BEAM = 160;
@@ -172,6 +174,7 @@ std::vector<Segment> planPath(const Features &F, long outFrames, double speed /*
     base[0] = up;                            // nominal frame + up
     for (int s = 0; s < S; ++s) if (base[0] - s == 0) cost[std::size_t(s)] = 0;
     for (long n = 1; n < outFrames; ++n) {
+        if (progress && n % 16 == 0) progress(double(n) / double(outFrames));
         base[std::size_t(n)] = int(std::lround(double(n) * speed)) + up;
         const int B = base[std::size_t(n)], P = base[std::size_t(n - 1)];
         next.assign(std::size_t(S), INF);
@@ -324,7 +327,7 @@ void renderBand(const Channels &x, const std::vector<Segment> &seg, const Joins 
 // Splits into `count` bands that sum back exactly to the input (raised-cosine crossovers on a log
 // frequency axis, zero phase), and hands each band over with its index, on several threads.
 template <class F>
-void forEachBand(const AudioBuffer &v, int count, double lowHz, double highHz, F &&use) {
+void forEachBand(const AudioBuffer &v, int count, double lowHz, double highHz, const ProgressFn &progress, F &&use) {
     std::size_t n = 1;
     while (n < v.numFrames() + 48000) n <<= 1;
     const std::size_t ch = v.numChannels();
@@ -341,7 +344,8 @@ void forEachBand(const AudioBuffer &v, int count, double lowHz, double highHz, F
         const double u = std::clamp((std::log2(std::max(f, 1e-9) / lowHz) / octave - (edge - 1)) / 0.6 + 0.5, 0.0, 1.0);
         return 0.5 - 0.5 * std::cos(PI * u);
     };
-    std::atomic<int> todo{0};
+    std::atomic<int> todo{0}, halves{0};
+    auto half = [&] { const int h = ++halves; if (progress) progress(0.5 * h / count); };
     auto work = [&] { for (int b; (b = todo++) < count;) {
         std::vector<std::vector<double>> band(ch, std::vector<double>(v.numFrames()));
         for (std::size_t p = 0; p < spec.size(); ++p) {
@@ -357,7 +361,9 @@ void forEachBand(const AudioBuffer &v, int count, double lowHz, double highHz, F
                 if (2 * p + 1 < ch) band[2 * p + 1][i] = -z[i].imag() / double(n);
             }
         }
+        half();
         use(b, band, b ? lowHz * std::exp2(octave * (b - 1)) : lowHz / 2);
+        half();
     } };
     std::vector<std::thread> pool;
     for (unsigned t = 1; t < std::clamp(std::thread::hardware_concurrency(), 1u, 4u); ++t) pool.emplace_back(work);
@@ -392,22 +398,30 @@ public:
     bool preservesDuration() const override { return true; }
     std::string report() const override { return report_; }
 
+    double estimatedSeconds(std::size_t frames, std::size_t channels, const PitchSettings &s) const override {
+        return costs(frames, channels, s).total();
+    }
     AudioBuffer process(const AudioBuffer &in, const PitchSettings &s) override {
         const double K = 1.0 / pitchRatio(s.semitones);
-        const AudioBuffer &v = cachedVarispeed(in, s);
+        const Costs cost = costs(in.numFrames(), in.numChannels(), s);
+        Stages stages(s.progress, cost.total());
+        PitchSettings whole = s;
+        whole.progress = stages.next(cost.varispeed);
+        const AudioBuffer &v = cachedVarispeed(in, whole);
         report_ = "whole varispeed, no cut";
         if (s.durationFactor >= K * 0.999) return v;
         const Strategy S = strategyOf(mode_);
         const long outN = std::lround(double(in.numFrames()) * s.durationFactor);
         const double top = 0.5 * in.sampleRate / K;
-        const Features F = analyse(v, top);
-        const auto seg = planPath(F, outN / HOP + 1, K / s.durationFactor, S);
+        const Features F = analyse(v, top, stages.next(cost.analysis));
+        const auto seg = planPath(F, outN / HOP + 1, K / s.durationFactor, S, stages.next(cost.path));
         AudioBuffer out(v.numChannels(), std::size_t(outN), in.sampleRate);
         // Whole signal first (keeps the pulses of low tones together across bands), then, for tonal
         // sounds, each band within half a period of its lowest frequency.
+        const ProgressFn bands = stages.next(cost.bands);
         const Joins shared = alignJoins(v.channels, seg, outN, in.sampleRate, S, S.maxShiftMs);
         std::vector<Channels> parts(10, Channels(v.numChannels(), std::vector<double>(std::size_t(outN), 0.0)));
-        forEachBand(v, 10, 50.0, top * 0.7, [&](int index, const Channels &band, double lowHz) {
+        forEachBand(v, 10, 50.0, top * 0.7, bands, [&](int index, const Channels &band, double lowHz) {
             const Joins own = S.alignPerBand
                 ? alignJoins(band, seg, outN, in.sampleRate, S, std::min(10.0, 500.0 / lowHz), shared.src) : Joins{};
             renderBand(band, seg, S.alignPerBand ? own : shared, outN, in.sampleRate, S, parts[std::size_t(index)]);
@@ -427,6 +441,12 @@ public:
     }
 
 private:
+    struct Costs { double varispeed, analysis, path, bands; double total() const { return varispeed + analysis + path + bands; } };
+    static Costs costs(std::size_t frames, std::size_t channels, const PitchSettings &s) {
+        const double n = double(frames) / pitchRatio(s.semitones), all = n * double(channels);
+        if (s.durationFactor * pitchRatio(s.semitones) >= 0.999) return {0.45e-6 * n, 0, 0, 0};
+        return {0.45e-6 * n, 0.08e-6 * all, 0.3e-6 * n, 0.34e-6 * all};
+    }
     Selection mode_;
     std::string report_;
 };

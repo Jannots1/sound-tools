@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include "analysis/Loudness.h"
 #include "app/Benchmark.h"
+#include "app/ProgressBar.h"
 #include "app/TestSignals.h"
 #include "core/AudioFile.h"
 #include "pitch/IPitchEngine.h"
@@ -64,6 +65,8 @@ double toNumber(const std::string &s, const std::string &what) {
 
 fs::path toPath(const std::string &s) { return fs::path(std::u8string(s.begin(), s.end())); }
 
+std::string toUtf8(const fs::path &p) { const auto u = p.u8string(); return std::string(u.begin(), u.end()); }
+
 struct Args {
     std::vector<std::string> positional;
     std::vector<std::pair<std::string, std::string>> options;   // --name value ("" for flags)
@@ -105,18 +108,27 @@ int cmdProcess(const Args &a) {
     s.durationFactor = toNumber(a.get("duration", "1"), "duration");
     if (s.durationFactor < 1 || s.durationFactor > 1 / pitchRatio(s.semitones) + 1e-9) throw std::invalid_argument("duration must be between 1 and the varispeed factor");
     s.seed = static_cast<unsigned long>(toNumber(a.get("seed", "1"), "seed"));
+    if (a.has("highs") && !(toNumber(a.get("highs"), "highs") >= 0 && toNumber(a.get("highs"), "highs") <= 100))
+        throw std::invalid_argument("highs must be between 0 and 100");
+    if (a.has("layers") && !a.has("highs")) throw std::invalid_argument("--layers needs --highs");
     AudioBuffer in = readWav(toPath(a.positional[0]));
     if (a.has("convert")) in = convertTo48k(in);
     if (std::fabs(in.sampleRate - 48000.0) > 0.5)
         std::cerr << "note: input is " << in.sampleRate << " Hz; the engine is designed for 48 kHz (see: epe convert)\n";
+    const bool withHighs = a.has("highs");
+    const double lengthened = engine->preservesDuration() ? s.durationFactor : 1 / pitchRatio(s.semitones);
+    const double engineCost = engine->estimatedSeconds(in.numFrames(), in.numChannels(), s);
+    const double highsCost = withHighs ? reconstructionSeconds(std::size_t(double(in.numFrames()) * lengthened), in.numFrames(), in.numChannels(), s.semitones) : 0;
     const auto t0 = std::chrono::steady_clock::now();
+    ProgressBar bar(std::cout, outputIsWindow(), toUtf8(toPath(a.positional[0]).filename()));
+    Stages stages([&](double f) { bar.set(f); }, engineCost + highsCost);
+    s.progress = stages.next(engineCost);
     AudioBuffer out = engine->process(in, s);
-    const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::string highs;
-    if (a.has("highs")) {
+    if (withHighs) {
         ReconstructionSettings r;
+        r.progress = stages.next(highsCost);
         r.brightness = toNumber(a.get("highs"), "highs");
-        if (r.brightness < 0 || r.brightness > 100) throw std::invalid_argument("highs must be between 0 and 100");
         auto res = reconstructHighs(out, in, s.semitones, r);
         highs = res.report;
         for (std::size_t c = 0; c < out.numChannels(); ++c)
@@ -128,8 +140,10 @@ int cmdProcess(const Args &a) {
                 writeWavFloat32(q, *layer);
             }
         }
-    } else if (a.has("layers")) throw std::invalid_argument("--layers needs --highs");
+    }
     writeWavFloat32(toPath(a.positional[1]), out);
+    bar.finish();
+    const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::cout << engine->id() << ": " << in.durationSeconds() << " s -> " << out.durationSeconds() << " s in "
               << sec << " s, peak " << peakDbfs(out) << " dBFS\n";
     if (!highs.empty()) std::cout << highs << "\n";
@@ -137,8 +151,6 @@ int cmdProcess(const Args &a) {
     if (peakDbfs(out) > 0) std::cout << "warning: output peaks above 0 dBFS (float file: not clipped, lower the level before use)\n";
     return 0;
 }
-
-std::string toUtf8(const fs::path &p) { const auto u = p.u8string(); return std::string(u.begin(), u.end()); }
 
 // Asks until `accept` returns true. An empty answer, or the end of the input, takes the default.
 std::string ask(const std::string &question, const std::string &def, const std::function<bool(const std::string &)> &accept) {
@@ -181,14 +193,16 @@ int cmdDropped(const std::vector<std::string> &files) {
     const std::string highs = ask("Highs? 0 = natural, 100 = as bright as the original, n = none", "0",
                                   [](const std::string &v) { return v == "n" || numberBetween(v, 0, 100); });
 
-    int failed = 0;
+    int failed = 0, number = 0;
     for (auto &f : files) {
         const fs::path in = toPath(f);
         const std::string name = toUtf8(in.stem()) + "_-" + st + "st_" + (len == "v" ? "varispeed" : "x" + len)
                                + (len == "v" ? "" : "_" + engine.substr(4)) + (highs == "n" ? "" : "_highs" + highs);
         fs::path out = in.parent_path() / toPath(name + ".wav");
         for (int i = 2; fs::exists(out); ++i) out = in.parent_path() / toPath(name + "_" + std::to_string(i) + ".wav");   // never overwrite
-        std::cout << "\nWorking on " << toUtf8(in.filename()) << " ...\n" << std::flush;
+        std::cout << "\n";
+        if (files.size() > 1) std::cout << "File " << ++number << " of " << files.size() << ": ";
+        std::cout << toUtf8(in.filename()) << "\n" << std::flush;
         try {
             const double rate = readWav(in).sampleRate;
             if (rate > 48500) std::cout << "note: " << rate / 1000 << " kHz file, converted to 48 kHz first (its content above 24 kHz is not used)\n";
@@ -196,10 +210,11 @@ int cmdDropped(const std::vector<std::string> &files) {
             if (len != "v") { a.push_back("--duration"); a.push_back(len); }
             if (highs != "n") { a.push_back("--highs"); a.push_back(highs); }
             if (cmdProcess(parse(a, 2, {"layers", "convert"}))) throw std::runtime_error("could not process the file");
-            std::cout << "Done: " << toUtf8(out) << "\n";
+            std::cout << "Saved: " << toUtf8(out) << "\n";
         } catch (const std::exception &e) { std::cout << "error: " << e.what() << "\n"; ++failed; }
     }
-    std::cout << "\nPress Enter to close." << std::flush;
+    std::cout << "\n==== ALL DONE: " << files.size() - std::size_t(failed) << " of " << files.size() << (files.size() > 1 ? " files" : " file") << " written ====\n"
+              << (outputIsWindow() ? "\a" : "") << "\nPress Enter to close." << std::flush;
     std::string line; std::getline(std::cin, line);
     std::cout << "\n";
     return failed ? 1 : 0;

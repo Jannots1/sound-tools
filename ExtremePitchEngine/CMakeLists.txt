@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ExtremePitchEngine VERSION 0.1.0 LANGUAGES CXX)
+project(ExtremePitchEngine VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -54,6 +54,7 @@ add_library(epe_core STATIC
     src/reconstruction/SpectralReconstruction.cpp
     src/app/Benchmark.cpp
     src/app/CommandLine.cpp
+    src/app/ProgressBar.cpp
     src/app/TestSignals.cpp)
 
 find_package(Threads REQUIRED)

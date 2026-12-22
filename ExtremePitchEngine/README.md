@@ -1,0 +1,85 @@
+# Extreme Pitch Engine
+
+Offline pitch-down of sound effects by **-24 to -48 semitones**. C++20, command line.
+
+**Status: phase 1.** Pitch engines and a listening benchmark only. No spectral reconstruction is included:
+it starts once the benchmark has been validated by ear.
+
+## Engines
+
+| id | Engine | Duration |
+|---|---|---|
+| `varispeed` | tape-style resampling, 256-zero-crossing Kaiser sinc | x4 / x8 / x16 at -24 / -36 / -48 |
+| `rb-r3` | Rubber Band R3, standard window | kept |
+| `rb-r3-short` | Rubber Band R3, short window | kept |
+| `rb-r2` | Rubber Band R2, crisp transients | kept |
+| `ss-default` | Signalsmith Stretch, default preset | kept |
+| `ss-dense` | Signalsmith Stretch, 120 ms blocks, 16x overlap | kept |
+
+`varispeed` is the reference: it has no spectral processing, but it changes the duration.
+All engines implement `src/pitch/IPitchEngine.h`.
+
+## Build
+
+You need CMake 3.24 or later, Git, and an internet connection for the first configure.
+
+**Windows** (Visual Studio 2022 with "Desktop development with C++"), in *Developer PowerShell for VS 2022*:
+
+```powershell
+cmake -S ExtremePitchEngine -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+The executable is `build\Release\epe.exe`. The GitHub workflow *Extreme Pitch Engine* also builds it on every push.
+
+**Linux** (GCC 13 or Clang 18):
+
+```bash
+cmake -S ExtremePitchEngine -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+## Use
+
+```
+epe engines
+epe process in.wav out.wav --engine rb-r3 --semitones -36
+epe convert in_96k.wav out_48k.wav
+epe gen-signals corpus/synthetic
+epe bench corpus results --semitones -24,-36,-48
+```
+
+`process` writes 32-bit float WAV at the input's sample rate. `bench` takes a folder of WAV files (sub-folders are
+categories), converts them to 48 kHz, and renders every file with every engine at every pitch. It writes:
+
+- level-matched 32-bit float renders, named `<sound>__m36__rb-r3.wav`;
+- `results.csv`: durations, processing time, raw peak and loudness, gain applied, onset shift, stereo correlation, invalid samples;
+- `info.txt`: engine settings and the measurement method.
+
+Renders of one sound at one pitch have the same K-weighted loudness, then share one gain that keeps every peak at
+-1 dBFS or below. Runs are reproducible: random seeds are fixed. Keep `varispeed` excerpts short: 10 s becomes 160 s at -48.
+
+## Measured limitations
+
+Steady 2 kHz sine, from the test suite (`epe_tests`):
+
+| Engine | Pitch error -24 / -36 / -48 (cents) | Level error -24 / -36 / -48 (dB) |
+|---|---|---|
+| `varispeed` | 0 / 0 / 0 | 0 / 0 / 0 |
+| `rb-r3`, `rb-r3-short` | below 0.1 | below 0.01 |
+| `rb-r2` | +1.3 / +1.9 / +3.0 | -1.5 / -1.0 / -0.8 |
+| `ss-default` | -0.7 / -13 / signal lost | +1.0 / -0.2 / **-51** |
+| `ss-dense` | -0.6 / -3.5 / -13 | +0.1 / 0 / -0.4 |
+
+- `ss-default`: the preset's 4x overlap cancels steady tones at some ratios near -48 (up to about -60 dB). `ss-dense`
+  exists for this reason; its worst case over -24 to -48 is about -3 dB.
+- Engines that keep the duration must smear attacks: the energy of a click is spread over their analysis window.
+  `onset_shift_ms` in `results.csv` shows it (negative = sound before the attack).
+- A 48 kHz source holds nothing above 24 kHz, so a plain pitch-down holds almost nothing above 6 / 3 / 1.5 kHz at
+  -24 / -36 / -48. Every engine sounds dark at these settings; that is what later phases address.
+- `rb-r2` prints "shiftIncrement == 0" warnings below about -30 st: it runs outside its design range.
+
+These numbers describe test signals, not sound quality. The choice of engine is made by ear.
+Licences: see [THIRD_PARTY.md](THIRD_PARTY.md).

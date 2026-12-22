@@ -1,0 +1,63 @@
+#include "pitch/Resampler.h"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+namespace epe {
+namespace {
+
+double besselI0(double x) {
+    double sum = 1.0, term = 1.0, k = 1.0;
+    const double h = x * x / 4.0;
+    while (term > 1e-20 * sum) {
+        term *= h / (k * k);
+        sum += term;
+        k += 1.0;
+    }
+    return sum;
+}
+
+} // namespace
+
+std::vector<double> resample(const std::vector<double> &x, double step, std::size_t outLength,
+                             const ResamplerQuality &q) {
+    std::vector<double> y(outLength, 0.0);
+    if (x.empty() || outLength == 0) return y;
+    const double pi = std::numbers::pi;
+    // Cutoff in cycles per input sample (Nyquist = 0.5); lowered when the rate goes down.
+    const double fc = 0.5 * q.cutoff * std::min(1.0, 1.0 / step);
+    const double halfLength = q.zeroCrossings / (2.0 * fc);   // in input samples
+    const int res = q.tableResolution;
+    const std::size_t tableSize = static_cast<std::size_t>(std::ceil(halfLength * res)) + 2;
+    std::vector<double> table(tableSize);
+    const double i0b = besselI0(q.beta);
+    for (std::size_t i = 0; i < tableSize; ++i) {
+        const double u = double(i) / res;
+        const double v = u / halfLength;
+        const double w = v < 1.0 ? besselI0(q.beta * std::sqrt(1.0 - v * v)) / i0b : 0.0;
+        const double s = u == 0.0 ? 1.0 : std::sin(2.0 * pi * fc * u) / (2.0 * pi * fc * u);
+        table[i] = 2.0 * fc * s * w;   // unit gain at DC
+    }
+    auto kernel = [&](double u) {
+        u = std::fabs(u) * res;
+        const std::size_t i = static_cast<std::size_t>(u);
+        if (i + 1 >= tableSize) return 0.0;
+        const double f = u - double(i);
+        return table[i] + f * (table[i + 1] - table[i]);
+    };
+    const long long n = static_cast<long long>(x.size());
+    const long long reach = static_cast<long long>(std::ceil(halfLength));
+    for (std::size_t m = 0; m < outLength; ++m) {
+        const double t = double(m) * step;
+        const long long centre = static_cast<long long>(std::floor(t));
+        const long long k0 = std::max(0LL, centre - reach);
+        const long long k1 = std::min(n - 1, centre + reach + 1);
+        double acc = 0.0;
+        for (long long k = k0; k <= k1; ++k) acc += x[static_cast<std::size_t>(k)] * kernel(t - double(k));
+        y[m] = acc;
+    }
+    return y;
+}
+
+} // namespace epe

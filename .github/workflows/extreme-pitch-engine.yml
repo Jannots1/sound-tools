@@ -1,0 +1,40 @@
+name: Extreme Pitch Engine
+
+on:
+  push:
+    paths: ["ExtremePitchEngine/**", ".github/workflows/extreme-pitch-engine.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S ExtremePitchEngine -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure --verbose
+      - name: Collect Windows package
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir package
+          cp build/Release/epe.exe ExtremePitchEngine/README.md ExtremePitchEngine/THIRD_PARTY.md package/
+          cp build/_deps/rubberband-src/COPYING package/LICENSE-RubberBand-GPL.txt
+          cp build/_deps/signalsmith-stretch-src/LICENSE.txt package/LICENSE-SignalsmithStretch.txt
+          cp build/_deps/signalsmith-linear-src/LICENSE.txt package/LICENSE-SignalsmithLinear.txt
+          cp build/_deps/dr_libs-src/LICENSE package/LICENSE-dr_libs.txt
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: epe-windows-x64
+          path: package

@@ -75,8 +75,10 @@ Steady 2 kHz sine, from the test suite (`epe_tests`):
 
 - `ss-default`: the preset's 4x overlap cancels steady tones at some ratios near -48 (up to about -60 dB). `ss-dense`
   exists for this reason; its worst case over -24 to -48 is about -3 dB.
-- Engines that keep the duration must smear attacks: the energy of a click is spread over their analysis window.
-  `onset_shift_ms` in `results.csv` shows it (negative = sound before the attack).
+- Engines that keep the duration smear attacks, because the energy of a short event is spread over their analysis
+  window. A 20 ms noise burst at -48: 90 % of the energy starts 6 ms early with `ss-dense`, 37 ms early with `rb-r3`
+  and 43 ms early with `rb-r2`. `onset_shift_ms` in `results.csv` shows it per file (negative = sound before the attack).
+- `rb-r3-short` also places the whole sound early: about 20 / 40 / 100 ms at -24 / -36 / -48. Not corrected.
 - A 48 kHz source holds nothing above 24 kHz, so a plain pitch-down holds almost nothing above 6 / 3 / 1.5 kHz at
   -24 / -36 / -48. Every engine sounds dark at these settings; that is what later phases address.
 - `rb-r2` prints "shiftIncrement == 0" warnings below about -30 st: it runs outside its design range.

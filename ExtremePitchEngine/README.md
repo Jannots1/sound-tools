@@ -2,9 +2,9 @@
 
 Offline pitch-down of sound effects by **-24 to -48 semitones**. C++20, command line.
 
-**Status: phase 1, second round.** First listening test: Rubber Band and Signalsmith lose far too much detail next to
-the varispeed. The `sel-*` engines are a different approach: keep intact pieces of the varispeed, leave the rest out. No spectral reconstruction is included:
-it starts once the benchmark has been validated by ear.
+**Status: phase 1.** Listening tests ruled out phase vocoders: Rubber Band (removed) and Signalsmith Stretch (kept for
+comparison) lose far too much detail next to the varispeed. The `sel-*` engines take a different approach: they keep
+intact pieces of the varispeed and leave the rest out. No spectral reconstruction is included yet.
 
 ## Engines
 
@@ -14,11 +14,8 @@ it starts once the benchmark has been validated by ear.
 | `sel-transient` | varispeed pieces, attacks first | x1 up to varispeed |
 | `sel-tonal` | varispeed pieces, long joins phase-aligned per frequency band | x1 up to varispeed |
 | `sel-texture` | varispeed pieces, long joins, faithful level and spectrum | x1 up to varispeed |
-| `rb-r3` | Rubber Band R3, standard window | kept |
-| `rb-r3-short` | Rubber Band R3, short window | kept |
-| `rb-r2` | Rubber Band R2, crisp transients | kept |
-| `ss-default` | Signalsmith Stretch, default preset | kept |
-| `ss-dense` | Signalsmith Stretch, 120 ms blocks, 16x overlap | kept |
+| `ss-default` | Signalsmith Stretch, default preset | kept (or `--duration`) |
+| `ss-dense` | Signalsmith Stretch, 120 ms blocks, 16x overlap | kept (or `--duration`) |
 
 `varispeed` is the reference: it has no spectral processing, but it changes the duration.
 All engines implement `src/pitch/IPitchEngine.h`.
@@ -75,7 +72,7 @@ epe bench corpus results --semitones -24,-36,-48 --durations 1,2,4
 `process` writes 32-bit float WAV at the input's sample rate. `bench` takes a folder of WAV files (sub-folders are
 categories), converts them to 48 kHz, and renders every file with every engine at every pitch. It writes:
 
-- level-matched 32-bit float renders, named `<sound>__m36__rb-r3.wav`;
+- level-matched 32-bit float renders, named `<sound>__m36__sel-transient.wav`;
 - `results.csv`: durations, processing time, raw peak and loudness, gain applied, onset shift, stereo correlation, invalid samples;
 - `info.txt`: engine settings and the measurement method.
 
@@ -89,20 +86,17 @@ Steady 2 kHz sine, from the test suite (`epe_tests`):
 | Engine | Pitch error -24 / -36 / -48 (cents) | Level error -24 / -36 / -48 (dB) |
 |---|---|---|
 | `varispeed` | 0 / 0 / 0 | 0 / 0 / 0 |
-| `rb-r3`, `rb-r3-short` | below 0.1 | below 0.01 |
-| `rb-r2` | +1.3 / +1.9 / +3.0 | -1.5 / -1.0 / -0.8 |
+| `sel-*` | 0 / 0 / 0 | 0 / 0 / 0 |
 | `ss-default` | -0.7 / -13 / signal lost | +1.0 / -0.2 / **-51** |
 | `ss-dense` | -0.6 / -3.5 / -13 | +0.1 / 0 / -0.4 |
 
 - `ss-default`: the preset's 4x overlap cancels steady tones at some ratios near -48 (up to about -60 dB). `ss-dense`
   exists for this reason; its worst case over -24 to -48 is about -3 dB.
-- Engines that keep the duration smear attacks, because the energy of a short event is spread over their analysis
-  window. For a 20 ms noise burst at -48, the first 5 % of the energy arrives 6 ms early with `ss-dense`, 37 ms early with `rb-r3`
-  and 43 ms early with `rb-r2`. `onset_shift_ms` in `results.csv` shows it per file (negative = sound before the attack).
-- `rb-r3-short` also places the whole sound early: about 20 / 40 / 100 ms at -24 / -36 / -48. Not corrected.
+- Signalsmith Stretch smears attacks, because the energy of a short event is spread over its analysis window: for a
+  20 ms noise burst at -48, the first 5 % of the energy arrives 6 ms early with `ss-dense`. `onset_shift_ms` in
+  `results.csv` shows the shift per file (negative = sound before the attack).
 - A 48 kHz source holds nothing above 24 kHz, so a plain pitch-down holds almost nothing above 6 / 3 / 1.5 kHz at
   -24 / -36 / -48. Every engine sounds dark at these settings; that is what later phases address.
-- `rb-r2` prints "shiftIncrement == 0" warnings below about -30 st: it runs outside its design range.
 
 These numbers describe test signals, not sound quality. The choice of engine is made by ear.
 Licences: see [THIRD_PARTY.md](THIRD_PARTY.md).

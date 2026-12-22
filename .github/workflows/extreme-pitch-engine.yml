@@ -29,7 +29,6 @@ jobs:
         run: |
           mkdir package
           cp build/Release/epe.exe ExtremePitchEngine/README.md ExtremePitchEngine/THIRD_PARTY.md package/
-          cp build/_deps/rubberband-src/COPYING package/LICENSE-RubberBand-GPL.txt
           cp build/_deps/signalsmith-stretch-src/LICENSE.txt package/LICENSE-SignalsmithStretch.txt
           cp build/_deps/signalsmith-linear-src/LICENSE.txt package/LICENSE-SignalsmithLinear.txt
           cp build/_deps/dr_libs-src/LICENSE package/LICENSE-dr_libs.txt

@@ -100,10 +100,9 @@ int main() {
                 const double cents = 1200 * std::log2(f / target);
                 const double g = 20 * std::log10(rmsMiddle(out.channels[0]) / rmsMiddle(in.channels[0]));
                 std::cout << "  sine: " << cents << " cents, level " << g << " dB\n";
-                // Strict for varispeed and Rubber Band R3. Signalsmith Stretch (detuning, tonal level
-                // loss) and Rubber Band R2 (about 3 cents at -48) have measured defects at these
-                // ratios: printed here and listed in the README, not treated as build failures.
-                if (id == "varispeed" || id.rfind("rb-r3", 0) == 0) {
+                // Strict for our own engines. Signalsmith Stretch detunes and loses tonal level at these
+                // ratios: printed here and listed in the README, not treated as a build failure.
+                if (id.rfind("ss-", 0) != 0) {
                     CHECK(std::fabs(cents) < 2.0, "pitch error " << cents << " cents");
                     CHECK(std::fabs(g) < 1.5, "level change " << g << " dB");
                 }

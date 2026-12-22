@@ -12,8 +12,6 @@ endif()
 # Static MSVC runtime: epe.exe runs on a PC without the Visual C++ redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-option(EPE_WITH_RUBBERBAND
-    "Build the Rubber Band engines. Rubber Band is GPL-2.0-or-later: a binary built with it is GPL." ON)
 option(EPE_BUILD_TESTS "Build the test suite" ON)
 
 # ---------------------------------------------------------------------------
@@ -40,29 +38,6 @@ FetchContent_Declare(signalsmith-stretch            # pitch engine, MIT
 
 FetchContent_MakeAvailable(dr_libs signalsmith-linear signalsmith-stretch)
 
-if(EPE_WITH_RUBBERBAND)
-    FetchContent_Declare(rubberband                 # pitch engine, GPL-2.0-or-later
-        GIT_REPOSITORY https://github.com/breakfastquay/rubberband.git
-        GIT_TAG        1d95888bec3ae0a17c0c4af791810d5a63f6bc35   # v4.0.0
-        SOURCE_SUBDIR  do-not-add)
-    FetchContent_MakeAvailable(rubberband)
-
-    # Single compilation unit build (built-in FFT and resampler, double precision internally).
-    add_library(rubberband STATIC ${rubberband_SOURCE_DIR}/single/RubberBandSingle.cpp)
-    target_include_directories(rubberband PUBLIC ${rubberband_SOURCE_DIR})
-    if(MSVC)
-        target_compile_definitions(rubberband PRIVATE _USE_MATH_DEFINES NOMINMAX)
-        target_compile_options(rubberband PRIVATE /W0 /bigobj)
-    else()
-        target_compile_options(rubberband PRIVATE -w)
-        find_package(Threads REQUIRED)
-        target_link_libraries(rubberband PUBLIC Threads::Threads)
-    endif()
-    if(APPLE)
-        target_link_libraries(rubberband PUBLIC "-framework Accelerate")
-    endif()
-endif()
-
 # ---------------------------------------------------------------------------
 # Engine library
 # ---------------------------------------------------------------------------
@@ -78,11 +53,8 @@ add_library(epe_core STATIC
     src/app/Benchmark.cpp
     src/app/TestSignals.cpp)
 
-if(EPE_WITH_RUBBERBAND)
-    target_sources(epe_core PRIVATE src/pitch/RubberBandEngine.cpp)
-    target_link_libraries(epe_core PUBLIC rubberband)
-    target_compile_definitions(epe_core PUBLIC EPE_WITH_RUBBERBAND=1)
-endif()
+find_package(Threads REQUIRED)
+target_link_libraries(epe_core PUBLIC Threads::Threads)
 
 target_include_directories(epe_core PUBLIC src
     PRIVATE ${dr_libs_SOURCE_DIR} ${signalsmith-stretch_SOURCE_DIR}/include)

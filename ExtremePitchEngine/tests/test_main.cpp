@@ -1,4 +1,4 @@
-// Test suite: run with ctest or ./epe_tests. No external framework.
+// Test suite: run with ctest -j or ./epe_tests (everything) or ./epe_tests 0 4 (one quarter). No external framework.
 #include <cmath>
 #include <filesystem>
 #include <functional>
@@ -14,6 +14,8 @@
 #include "core/AudioFile.h"
 #include "pitch/IPitchEngine.h"
 #include "pitch/Resampler.h"
+#include "reconstruction/SpectralReconstruction.h"
+#include "core/Fft.h"
 
 using namespace epe;
 namespace fs = std::filesystem;
@@ -44,15 +46,18 @@ static double rmsMiddle(const std::vector<double> &x) {
     return std::sqrt(s / double(n));
 }
 
+static int part = 0, parts = 1, counter = 0;
 static void test(const std::string &name, const std::function<void()> &f) {
+    if (counter++ % parts != part) return;
     const int before = failures;
     std::cout << name << "\n";
     try { f(); } catch (const std::exception &e) { ++failures; std::cout << "  FAIL: exception " << e.what() << "\n"; }
     if (failures == before) std::cout << "  ok\n";
 }
 
-int main() {
-    const fs::path tmp = fs::temp_directory_path() / "epe_tests";
+int main(int argc, char **argv) {
+    if (argc == 3) { part = std::stoi(argv[1]); parts = std::stoi(argv[2]); }
+    const fs::path tmp = fs::temp_directory_path() / ("epe_tests" + std::to_string(part));
     fs::create_directories(tmp);
 
     test("WAV float32 round trip is exact", [&] {
@@ -197,6 +202,77 @@ int main() {
             std::cout << "  deviation from the source's decay: " << dev << " dB\n";
             CHECK(dev < 0.35, "stepped decay: " << dev << " dB");
         });
+
+    // Crackles with highs: noise bursts whose level and decay vary. topHz: brick-wall limit of the content.
+    auto crackles = [](double seconds, std::size_t channels, double topHz) {
+        AudioBuffer b(channels, std::size_t(seconds * 48000), 48000);
+        unsigned long long z = 5;
+        auto rnd = [&] { z = z * 6364136223846793005ull + 1442695040888963407ull; return double((z >> 33) % 100001) / 50000.0 - 1.0; };
+        for (std::size_t t0 = 2400; t0 + 2400 < b.numFrames(); t0 += 2400 + std::size_t(2000 * (rnd() + 1))) {
+            const double amp = 0.1 + 0.15 * (rnd() + 1), tau = 100 + 300 * (rnd() + 1);
+            for (std::size_t i = 0; i < 4000 && t0 + i < b.numFrames(); ++i)
+                for (auto &c : b.channels) c[t0 + i] += amp * rnd() * std::exp(-double(i) / tau);
+        }
+        b.channels = bandFilter(b.channels, 0, topHz, 48000, 0.01);
+        return b;
+    };
+    auto bandDb = [](const AudioBuffer &b, double lo, double hi) {
+        double e = 0;
+        for (const auto &c : bandFilter(b.channels, lo, hi, 48000)) for (double v : c) e += v * v;
+        return 10 * std::log10(e + 1e-30);
+    };
+
+    test("highs: fills every octave above the junction, leaves the base alone, base + highs is the output", [&] {
+        const AudioBuffer in = crackles(1.0, 2, 0);
+        for (double st : {-24.0, -31.0, -48.0}) {
+            PitchSettings s; s.semitones = st;
+            const AudioBuffer low = createEngine("sel-transient")->process(in, s);
+            const auto r = reconstructHighs(low, in, st);
+            CHECK(r.highs.numFrames() == low.numFrames() && r.base.numFrames() == low.numFrames(), "length");
+            for (auto &c : r.highs.channels) for (double v : c) if (!std::isfinite(v)) { CHECK(false, "non-finite sample"); return; }
+            const double j = r.junctionHz;
+            CHECK(std::fabs(bandDb(r.base, 40, j * 0.8) - bandDb(low, 40, j * 0.8)) < 0.01, "base changed below the junction");
+            CHECK(bandDb(r.highs, 20, j * 0.8) < bandDb(r.base, 20, j * 0.8) - 40, "highs leak under the junction");
+            double previous = bandDb(r.base, j / 2, j);
+            for (double f = j; f < 18000; f *= 2) {        // no empty octave, no octave jumping out
+                const double e = bandDb(r.highs, f, std::min(20000.0, 2 * f));
+                CHECK(e - previous > -16 && e - previous < 8, "st " << st << ", octave at " << f << " Hz: " << e - previous << " dB from the one below");
+                previous = e;
+            }
+        }
+    });
+
+    test("highs: silence stays silent, attacks stay in place", [&] {
+        const AudioBuffer in = crackles(1.0, 1, 0);          // nothing before 50 ms
+        PitchSettings s; s.semitones = -36;
+        const AudioBuffer low = createEngine("varispeed")->process(in, s);
+        const auto r = reconstructHighs(low, in, -36);
+        const double shift = 1000 * (firstOnsetSeconds(r.highs) - firstOnsetSeconds(low));
+        std::cout << "  highs start " << shift << " ms from the base\n";
+        CHECK(std::fabs(shift) < 15, "onset shift " << shift << " ms");
+        AudioBuffer silent(1, 48000, 48000);
+        const auto q = reconstructHighs(silent, in, -36);
+        CHECK(peakDbfs(q.highs) < -200, "sound added to silence");
+    });
+
+    test("highs: brightness raises the highs, source with a 12 kHz limit is handled", [&] {
+        const AudioBuffer in = crackles(1.0, 1, 12000);
+        CHECK(std::fabs(contentTopHz(in) - 12000) < 1000, "content limit found at " << contentTopHz(in));
+        CHECK(contentTopHz(crackles(1.0, 1, 0)) > 19000, "false limit at " << contentTopHz(crackles(1.0, 1, 0)));
+        PitchSettings s; s.semitones = -24;
+        const AudioBuffer low = createEngine("varispeed")->process(in, s);
+        ReconstructionSettings a, b; b.brightness = 100;
+        const auto r0 = reconstructHighs(low, in, -24, a), r1 = reconstructHighs(low, in, -24, b);
+        CHECK(std::fabs(r0.junctionHz - 3000) < 250, "junction " << r0.junctionHz);
+        CHECK(bandDb(r1.highs, 3000, 12000) > bandDb(r0.highs, 3000, 12000) + 2, "no brighter at 100");
+    });
+
+    test("highs: very short sound", [&] {
+        const AudioBuffer in = crackles(0.12, 1, 0);
+        PitchSettings s; s.semitones = -48;
+        const auto r = reconstructHighs(createEngine("sel-transient")->process(in, s), in, -48);
+        for (double v : r.highs.channels[0]) if (!std::isfinite(v)) { CHECK(false, "non-finite sample"); break; }
+    });
 
     test("benchmark runs on the synthetic signals (one pitch, all engines)", [&] {
         const fs::path corpus = tmp / "corpus" / "synthetic", out = tmp / "bench";

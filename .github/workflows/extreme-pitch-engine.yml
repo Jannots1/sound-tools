@@ -22,7 +22,7 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure --verbose
+        run: ctest --test-dir build -C Release -j 4 --output-on-failure --verbose
       - name: Collect Windows package
         if: runner.os == 'Windows'
         shell: bash

@@ -10,6 +10,7 @@
 #include "app/TestSignals.h"
 #include "core/AudioFile.h"
 #include "pitch/IPitchEngine.h"
+#include "reconstruction/SpectralReconstruction.h"
 
 namespace fs = std::filesystem;
 
@@ -22,13 +23,17 @@ Usage:
   epe engines
       List the pitch engines built into this executable.
   epe process <input.wav> <output.wav> --engine <id> --semitones <st>
-              [--duration <factor>] [--seed <n>]
+              [--duration <factor>] [--highs <0-100>] [--layers] [--seed <n>]
       Pitch one file down. Output: 32-bit float WAV, same sample rate as the input.
       --duration: output / input duration, 1 (default) up to the varispeed factor (4 / 8 / 16).
+      --highs: rebuild the empty octaves from the recording itself (48 kHz input).
+               0 = natural slope, 100 = spectral balance of the source.
+      --layers: also write <output>_base.wav and <output>_highs.wav; their sum is the output.
   epe bench <corpus_dir> <out_dir> [--semitones -24,-36,-48] [--engines id,id,...]
-              [--durations 1,2,4] [--no-level-match]
+              [--durations 1,2,4] [--highs 0,40] [--no-level-match]
       Render every WAV of the corpus (sub-folders = categories) with every engine and pitch.
       Writes level-matched 48 kHz float WAV files, results.csv and info.txt.
+      --highs adds renders with rebuilt highs (suffix -h0, -h40) to the plain ones.
   epe gen-signals <dir>
       Write the synthetic test signals (48 kHz float).
   epe convert <input.wav> <output.wav>
@@ -98,9 +103,27 @@ int cmdProcess(const Args &a) {
     const auto t0 = std::chrono::steady_clock::now();
     AudioBuffer out = engine->process(in, s);
     const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::string highs;
+    if (a.has("highs")) {
+        ReconstructionSettings r;
+        r.brightness = toNumber(a.get("highs"), "highs");
+        if (r.brightness < 0 || r.brightness > 100) throw std::invalid_argument("highs must be between 0 and 100");
+        auto res = reconstructHighs(out, in, s.semitones, r);
+        highs = res.report;
+        for (std::size_t c = 0; c < out.numChannels(); ++c)
+            for (std::size_t i = 0; i < out.numFrames(); ++i) out.channels[c][i] = res.base.channels[c][i] + res.highs.channels[c][i];
+        if (a.has("layers")) {
+            const fs::path p = toPath(a.positional[1]);
+            for (auto [suffix, layer] : {std::pair{"_base", &res.base}, {"_highs", &res.highs}}) {
+                fs::path q = p; q.replace_filename(p.stem()); q += suffix; q += p.extension();
+                writeWavFloat32(q, *layer);
+            }
+        }
+    } else if (a.has("layers")) throw std::invalid_argument("--layers needs --highs");
     writeWavFloat32(toPath(a.positional[1]), out);
     std::cout << engine->id() << ": " << in.durationSeconds() << " s -> " << out.durationSeconds() << " s in "
               << sec << " s, peak " << peakDbfs(out) << " dBFS\n";
+    if (!highs.empty()) std::cout << highs << "\n";
     if (!engine->report().empty()) std::cout << engine->report() << "\n";
     if (peakDbfs(out) > 0) std::cout << "warning: output peaks above 0 dBFS (float file: not clipped, lower the level before use)\n";
     return 0;
@@ -118,6 +141,7 @@ int cmdBench(const Args &a) {
         o.durations.clear();
         for (auto &s : splitList(a.get("durations"))) o.durations.push_back(toNumber(s, "duration"));
     }
+    if (a.has("highs")) for (auto &s : splitList(a.get("highs"))) o.highs.push_back(toNumber(s, "highs"));
     if (a.has("engines")) o.engines = splitList(a.get("engines"));
     o.levelMatch = !a.has("no-level-match");
     o.seed = static_cast<unsigned long>(toNumber(a.get("seed", "1"), "seed"));
@@ -139,7 +163,7 @@ int runCommandLine(const std::vector<std::string> &args) {
             }
             return 0;
         }
-        if (cmd == "process") return cmdProcess(parse(args, 2, {}));
+        if (cmd == "process") return cmdProcess(parse(args, 2, {"layers"}));
         if (cmd == "bench") return cmdBench(parse(args, 2, {"no-level-match"}));
         if (cmd == "gen-signals") {
             auto a = parse(args, 2, {});

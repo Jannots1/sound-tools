@@ -4,7 +4,7 @@ Offline pitch-down of sound effects by **-24 to -48 semitones**. C++20, command 
 
 **Status: phase 1.** Listening tests ruled out phase vocoders: Rubber Band (removed) and Signalsmith Stretch (kept for
 comparison) lose far too much detail next to the varispeed. The `sel-*` engines take a different approach: they keep
-intact pieces of the varispeed and leave the rest out. No spectral reconstruction is included yet.
+intact pieces of the varispeed and leave the rest out. `--highs` rebuilds the empty top octaves (first version).
 
 ## Engines
 
@@ -37,6 +37,34 @@ of stepping down.
 Limits: what is left out is gone; an event may be missing, and dense textures keep their detail but not every
 grain. The three strategies are separate on purpose, to be compared by ear. There is no automatic choice yet.
 
+## Rebuilding the highs (`--highs`)
+
+At -48, everything above 1.25 to 1.5 kHz is empty. `--highs` fills it with real pieces of the same recording, one octave
+at a time. For every instant of the pitched sound, it finds the most similar instant of the source (level, spectrum and
+fine envelope just below the junction) and grafts the octave the source really has above it. Nothing is synthesized,
+distorted, or added as noise.
+
+- `--highs 0`: natural slope. A bigger object, darker than the source.
+- `--highs 100`: the spectral balance of the source. Values in between are a mix, in dB.
+- `--layers`: also writes `_base.wav` and `_highs.wav`. Their sum is the output, so a fader can set the highs.
+
+This is a plausible continuation, not a recovery of ultrasonic content that was never recorded. The input must be 48 kHz
+(`epe convert`). If the source stops earlier, as after a lossy codec, that limit is detected.
+
+Checked at -24 against the same five recordings at 96 or 192 kHz, really played four times slower (levels above 6 kHz):
+
+| Recording | Level error | Previous tool (Eclat 0) |
+|---|---|---|
+| leaves | +1.1 dB | +6.4 dB |
+| water | +2.6 dB | +13.5 dB |
+| wet cornflakes | -3.3 dB | -7.0 dB |
+| rock | -4.0 dB | -1.4 dB |
+| dry cornflakes | -1.5 dB | +0.7 dB |
+
+The natural slope (6 dB per octave below the source's own) was set on these same recordings, so other material may fall
+further from the truth. Timing against the truth is slightly less exact than Eclat's (correlation 0.70 against 0.76).
+Known limit: on steady tones, grafted partials ripple by 0.3 to 0.7 dB.
+
 ## Build
 
 You need CMake 3.24 or later, Git, and an internet connection for the first configure.
@@ -46,7 +74,7 @@ You need CMake 3.24 or later, Git, and an internet connection for the first conf
 ```powershell
 cmake -S ExtremePitchEngine -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
+ctest --test-dir build -C Release -j 4 --output-on-failure
 ```
 
 The executable is `build\Release\epe.exe`. The GitHub workflow *Extreme Pitch Engine* also builds it on every push.
@@ -56,7 +84,7 @@ The executable is `build\Release\epe.exe`. The GitHub workflow *Extreme Pitch En
 ```bash
 cmake -S ExtremePitchEngine -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build --output-on-failure
+ctest --test-dir build -j 4 --output-on-failure
 ```
 
 ## Use
@@ -64,6 +92,7 @@ ctest --test-dir build --output-on-failure
 ```
 epe engines
 epe process in.wav out.wav --engine sel-transient --semitones -36 --duration 2
+epe process in.wav out.wav --engine sel-transient --semitones -48 --highs 30 --layers
 epe convert in_96k.wav out_48k.wav
 epe gen-signals corpus/synthetic
 epe bench corpus results --semitones -24,-36,-48 --durations 1,2,4
@@ -96,7 +125,7 @@ Steady 2 kHz sine, from the test suite (`epe_tests`):
   20 ms noise burst at -48, the first 5 % of the energy arrives 6 ms early with `ss-dense`. `onset_shift_ms` in
   `results.csv` shows the shift per file (negative = sound before the attack).
 - A 48 kHz source holds nothing above 24 kHz, so a plain pitch-down holds almost nothing above 6 / 3 / 1.5 kHz at
-  -24 / -36 / -48. Every engine sounds dark at these settings; that is what later phases address.
+  -24 / -36 / -48. Every engine sounds dark at these settings; that is what `--highs` addresses.
 
 These numbers describe test signals, not sound quality. The choice of engine is made by ear.
 Licences: see [THIRD_PARTY.md](THIRD_PARTY.md).

@@ -1,0 +1,309 @@
+#include "reconstruction/SpectralReconstruction.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
+#include "core/Fft.h"
+#include "core/ProcessingSettings.h"
+#include "pitch/Resampler.h"
+
+namespace epe {
+namespace {
+
+using Channels = std::vector<std::vector<double>>;
+constexpr double PI = std::numbers::pi;
+constexpr int HOP = 64;                    // matching grid, 1.33 ms at the comparison speed
+constexpr int BANDS = 9, FINE = 4;         // spectral shape; fine envelope points per frame
+constexpr int DIM = 3 * (BANDS + 2) + FINE + 2;
+constexpr double JUMP = 100.0;             // cost of leaving a piece
+constexpr double NATURAL = -6.0;           // dB per octave added to the source's own slope (measured, see README)
+constexpr long WINDOW = 3000;              // source frames searched at a time (4 s around the same moment)
+
+double at(const std::vector<double> &x, long i) { return i >= 0 && i < long(x.size()) ? x[std::size_t(i)] : 0.0; }
+
+// Centred smoothing with a triangular window of about `length` samples.
+std::vector<double> smooth(const std::vector<double> &x, long length) {
+    const long n = long(x.size()), h = std::max(1L, length / 2);
+    std::vector<double> y = x, c(std::size_t(n) + 1, 0.0);
+    for (int pass = 0; pass < 2; ++pass) {
+        for (long i = 0; i < n; ++i) c[std::size_t(i) + 1] = c[std::size_t(i)] + y[std::size_t(i)];
+        const long l = pass ? (h - 1) / 2 : h / 2, r = h - l;          // the two passes cancel their half-sample offsets
+        for (long i = 0; i < n; ++i)
+            y[std::size_t(i)] = std::max(0.0, c[std::size_t(std::min(n, i + r))] - c[std::size_t(std::max(0L, i - l))]) / double(h);
+    }
+    return y;
+}
+
+std::vector<double> power(const Channels &x) {
+    std::vector<double> e(x[0].size(), 0.0);
+    for (const auto &c : x) for (std::size_t i = 0; i < e.size(); ++i) e[i] += c[i] * c[i];
+    return e;
+}
+
+double loudReference(std::vector<double> v) {                          // mean of the loudest 2 % of frames
+    const std::size_t k = std::min(v.size(), std::max<std::size_t>(3, v.size() / 50));
+    std::partial_sort(v.begin(), v.begin() + long(k), v.end(), std::greater<>());
+    double s = 0;
+    for (std::size_t i = 0; i < k; ++i) s += v[i] / double(k);
+    return s + 1e-30;
+}
+
+struct Features { long frames = 0; std::vector<float> v; std::vector<float> norm; std::vector<double> rise; };
+
+// What a listener would use to tell two instants apart, below the junction at top/2.
+Features analyse(const Channels &x, double top, double sr) {
+    constexpr int N = 256;
+    const long n = long(x[0].size()), T = n / HOP + 1;
+    std::vector<double> lev(static_cast<std::size_t>(T)), B(std::size_t(T) * BANDS, 0.0), win(N);
+    for (int i = 0; i < N; ++i) win[std::size_t(i)] = 0.5 - 0.5 * std::cos(2 * PI * i / N);
+    double edge[BANDS + 1];
+    for (int k = 0; k <= BANDS; ++k) edge[k] = top / 16 * std::pow(8 * 0.95, double(k) / BANDS);
+    double weight[BANDS][N / 2];
+    for (int k = 0; k < BANDS; ++k)
+        for (int b = 0; b < N / 2; ++b)
+            weight[k][b] = std::max(0.0, 1.0 - std::fabs(b * sr / N - std::sqrt(edge[k] * edge[k + 1])) / std::max(200.0, (edge[k + 1] - edge[k]) / 1.2));
+    std::vector<std::complex<double>> z(N);
+    for (const auto &c : x)
+        for (long t = 0; t < T; ++t) {
+            for (int i = 0; i < N; ++i) z[std::size_t(i)] = at(c, t * HOP - N / 2 + i) * win[std::size_t(i)];
+            fft(z);
+            for (int k = 0; k < BANDS; ++k)
+                for (int b = 0; b < N / 2; ++b) B[std::size_t(t * BANDS + k)] += weight[k][b] * std::norm(z[std::size_t(b)]);
+        }
+    std::vector<double> mean(std::size_t(T), 0.0);
+    for (long t = 0; t < T; ++t) for (int k = 0; k < BANDS; ++k) mean[std::size_t(t)] += B[std::size_t(t * BANDS + k)] / BANDS;
+    const double ref = loudReference(mean);
+
+    const auto env = smooth(power(bandFilter(x, top / 4, top / 2, sr)), 32);
+    std::vector<double> E(std::size_t(T) * FINE), em(std::size_t(T), 0.0);
+    for (long t = 0; t < T; ++t)
+        for (int i = 0; i < FINE; ++i) { const double e = at(env, t * HOP - 24 + 16 * i); E[std::size_t(t * FINE + i)] = e; em[std::size_t(t)] += e / FINE; }
+    const double eref = loudReference(em);
+
+    auto db = [](double e, double r) { return std::max(-60.0, 10 * std::log10(e / r + 1e-12)); };
+    std::vector<double> L(B.size()), fine(E.size()), shape(static_cast<std::size_t>(T), 0.0), fmean(static_cast<std::size_t>(T), 0.0);
+    for (std::size_t i = 0; i < B.size(); ++i) L[i] = db(B[i], ref);
+    for (std::size_t i = 0; i < E.size(); ++i) fine[i] = db(E[i], eref);
+    Features F; F.frames = T; F.v.assign(std::size_t(T) * DIM, 0.f); F.norm.assign(std::size_t(T), 0.f); F.rise.assign(std::size_t(T), 0.0);
+    for (long t = 0; t < T; ++t) {
+        double p = 0, m = 0;
+        for (int k = 0; k < BANDS; ++k) { p += std::pow(10.0, L[std::size_t(t * BANDS + k)] / 10) / BANDS; m += L[std::size_t(t * BANDS + k)] / BANDS; }
+        lev[std::size_t(t)] = 10 * std::log10(p); shape[std::size_t(t)] = m;
+        for (int i = 0; i < FINE; ++i) fmean[std::size_t(t)] += fine[std::size_t(t * FINE + i)] / FINE;
+        if (t) F.rise[std::size_t(t)] = std::clamp((shape[std::size_t(t)] - shape[std::size_t(t - 1)]) / 6.0, 0.0, 1.0);
+    }
+    for (long t = 0; t < T; ++t) {
+        float *o = &F.v[std::size_t(t) * DIM];
+        int d = 0;
+        for (auto [off, w] : {std::pair{-2L, 0.6}, {0L, 1.0}, {2L, 0.6}}) {
+            const long u = std::clamp(t + off, 0L, T - 1);
+            for (int k = 0; k < BANDS; ++k) o[d++] = float(w * (L[std::size_t(u * BANDS + k)] - shape[std::size_t(u)]) / 3.0);
+            o[d++] = float(w * 0.525 * lev[std::size_t(u)]);
+            o[d++] = float(w * 0.8 * (u ? lev[std::size_t(u)] - lev[std::size_t(u - 1)] : 0.0));
+        }
+        for (int i = 0; i < FINE; ++i) o[d++] = float(fine[std::size_t(t * FINE + i)] - fmean[std::size_t(t)]);
+        o[d++] = float(t ? fmean[std::size_t(t)] - fmean[std::size_t(t - 1)] : 0.0);
+        o[d++] = float(t + 1 < T ? fmean[std::size_t(t + 1)] - fmean[std::size_t(t)] : 0.0);
+        float s = 0; for (int i = 0; i < DIM; ++i) s += o[i] * o[i];
+        F.norm[std::size_t(t)] = s;
+    }
+    return F;
+}
+
+// Best source frame for every frame of x. Continuing a piece is free, any jump costs the same (less
+// on an attack), so the optimum is found exactly with one minimum per frame.
+std::vector<long> matchPath(const Features &X, const Features &D) {
+    const long nT = X.frames, nD = D.frames, W = std::min(WINDOW, nD);
+    const double INF = std::numeric_limits<double>::infinity();
+    std::vector<double> cost(std::size_t(nD), INF), next(std::size_t(nD), INF);
+    std::vector<long> from(std::size_t(nT), 0), lowOf(std::size_t(nT), 0);
+    std::vector<std::uint8_t> jumped(std::size_t(nT) * std::size_t((W + 7) / 8), 0);
+    long low = 0;
+    for (long t = 0; t < nT; ++t) {
+        const long prevLow = low;
+        low = std::clamp(long(double(t) / double(nT) * double(nD)) - W / 2, 0L, nD - W);
+        lowOf[std::size_t(t)] = low;
+        long m = prevLow;
+        if (t) for (long q = prevLow; q < prevLow + W; ++q) if (cost[std::size_t(q)] < cost[std::size_t(m)]) m = q;
+        from[std::size_t(t)] = m;
+        const double jump = t ? cost[std::size_t(m)] + JUMP * (1.0 - 0.7 * X.rise[std::size_t(t)]) : 0.0;
+        const float *a = &X.v[std::size_t(t) * DIM];
+        std::uint8_t *bits = &jumped[std::size_t(t) * std::size_t((W + 7) / 8)];
+        double lowest = INF;
+        for (long q = low; q < low + W; ++q) {
+            const float *b = &D.v[std::size_t(q) * DIM];
+            float dot = 0;
+            for (int i = 0; i < DIM; ++i) dot += a[i] * b[i];
+            const double keep = t && q > prevLow && q - 1 < prevLow + W ? cost[std::size_t(q - 1)] : INF;
+            const bool j = !(keep <= jump);
+            if (j) bits[(q - low) / 8] = std::uint8_t(bits[(q - low) / 8] | (1u << ((q - low) % 8)));
+            next[std::size_t(q)] = (j ? jump : keep) + double(X.norm[std::size_t(t)] + D.norm[std::size_t(q)] - 2 * dot);
+            lowest = std::min(lowest, next[std::size_t(q)]);
+        }
+        for (long q = low; q < low + W; ++q) next[std::size_t(q)] -= lowest;    // keep numbers small over long files
+        cost.swap(next);
+    }
+    long q = low;
+    for (long i = low; i < low + W; ++i) if (cost[std::size_t(i)] < cost[std::size_t(q)]) q = i;
+    std::vector<long> path(static_cast<std::size_t>(nT));
+    for (long t = nT - 1; t >= 0; --t) {
+        path[std::size_t(t)] = q;
+        const long k = q - lowOf[std::size_t(t)];
+        const bool j = jumped[std::size_t(t) * std::size_t((W + 7) / 8) + std::size_t(k / 8)] >> (k % 8) & 1;
+        q = j ? from[std::size_t(t)] : q - 1;
+    }
+    return path;
+}
+
+struct Donor { Channels octave, below; Features features; };   // prepared once, used for every octave
+
+Donor prepareDonor(const Channels &src, double top, double sr) {
+    return {bandFilter(src, top / 2, top, sr), bandFilter(src, 0.35 * top, top / 2, sr), analyse(src, top, sr)};
+}
+
+// Octave top/2 .. top for x, whose content ends at top/2.
+Channels graftOctave(const Channels &x, const Donor &D, double top, double sr) {
+    const long n = long(x[0].size()), nS = long(D.octave[0].size());
+    const std::size_t ch = x.size();
+    const auto path = matchPath(analyse(x, top, sr), D.features);
+    const Channels ref = bandFilter(x, 0.35 * top, top / 2, sr);
+    Channels out(ch, std::vector<double>(std::size_t(n), 0.0)), under = out;
+    constexpr long FADE = 128;
+    const long T = long(path.size());
+    for (long t0 = 0; t0 < T;) {
+        long t1 = t0 + 1;
+        while (t1 < T && path[std::size_t(t1)] == path[std::size_t(t1 - 1)] + 1) ++t1;
+        const long a = t0 * HOP, b = t1 * HOP, shift = path[std::size_t(t0)] * HOP - a;
+        for (long i = std::max(0L, a - FADE / 2); i < std::min(n, b + FADE / 2); ++i) {
+            double w = 1.0;
+            if (t0 && i < a + FADE / 2) w *= std::sin(0.5 * PI * (double(i - a + FADE / 2) + 0.5) / FADE);
+            if (t1 < T && i >= b - FADE / 2) w *= std::cos(0.5 * PI * (double(i - b + FADE / 2) + 0.5) / FADE);
+            const long p = i + shift;
+            if (p < 0 || p >= nS) continue;
+            for (std::size_t c = 0; c < ch; ++c) {
+                out[c][std::size_t(i)] += w * D.octave[c][std::size_t(p)];
+                under[c][std::size_t(i)] += w * D.below[c][std::size_t(p)];
+            }
+        }
+        t0 = t1;
+    }
+    // Level: what the piece had below the junction must match what x has there, channel by channel.
+    for (std::size_t c = 0; c < ch; ++c) {
+        auto square = [](const std::vector<double> &v) { auto e = v; for (double &s : e) s *= s; return e; };
+        const auto ex = smooth(square(ref[c]), 320), eu = smooth(square(under[c]), 320);
+        const double floor = 1e-7 * *std::max_element(ex.begin(), ex.end()) + 1e-30;
+        for (long i = 0; i < n; ++i)
+            out[c][std::size_t(i)] *= std::clamp(std::sqrt((ex[std::size_t(i)] + 0.01 * floor) / (eu[std::size_t(i)] + floor)), 0.0316, 2.818);
+    }
+    // Fine envelope (2 ms): halfway between the piece's own and that of the sound underneath.
+    const auto pr = power(ref), po = power(out);
+    const auto r1 = smooth(pr, 96), r2 = smooth(pr, 1024), o1 = smooth(po, 96), o2 = smooth(po, 1024);
+    for (long i = 0; i < n; ++i) {
+        const std::size_t k = std::size_t(i);
+        const double want = (r1[k] + 1e-14) / (r2[k] + 1e-13), have = (o1[k] + 1e-14) / (o2[k] + 1e-13);
+        const double g = std::clamp(std::pow(want / have, 0.25), 0.1, 3.0);
+        for (std::size_t c = 0; c < ch; ++c) out[c][k] *= g;
+    }
+    applyCurve(out, sr, [&](double f) { return NATURAL * std::log2(std::max(f, 0.375 * top) / (0.375 * top)); });
+    return out;
+}
+
+double energy(const Channels &x) {
+    double s = 0;
+    for (const auto &c : x) for (double v : c) s += v * v;
+    return s;
+}
+
+Channels resampleAll(const Channels &x, double step, std::size_t n) {
+    ResamplerQuality q; q.zeroCrossings = 96;
+    Channels y;
+    for (const auto &c : x) y.push_back(resample(c, step, n, q));
+    return y;
+}
+
+} // namespace
+
+double contentTopHz(const AudioBuffer &s) {
+    constexpr int N = 2048;
+    const long n = long(s.numFrames());
+    std::vector<double> P(N / 2, 0.0);
+    std::vector<std::complex<double>> z(N);
+    for (const auto &c : s.channels)
+        for (long t = 0; t < n; t += N / 2) {
+            for (int i = 0; i < N; ++i) z[std::size_t(i)] = at(c, t + i) * (0.5 - 0.5 * std::cos(2 * PI * i / N));
+            fft(z);
+            for (int k = 0; k < N / 2; ++k) P[std::size_t(k)] += std::norm(z[std::size_t(k)]);
+        }
+    auto level = [&](double a, double b) {          // loudest 200 Hz zone between a and b, dB
+        double best = 0;
+        for (double f = a; f < b; f += 200) {
+            double e = 0; int m = 0;
+            for (int k = int(f * N / s.sampleRate); k <= int((f + 200) * N / s.sampleRate) && k < N / 2; ++k, ++m) e += P[std::size_t(k)];
+            best = std::max(best, m ? e / m : 0.0);
+        }
+        return 10 * std::log10(best + 1e-30);
+    };
+    const double limit = std::min(20000.0, 0.42 * s.sampleRate);
+    for (double f = 6000; f < limit; f += 250)
+        if (level(f - 3000, f) - level(f + 500, 0.48 * s.sampleRate) > 35) return f;
+    return limit;
+}
+
+ReconstructionResult reconstructHighs(const AudioBuffer &pitched, const AudioBuffer &source, double semitones,
+                                      const ReconstructionSettings &S) {
+    if (std::fabs(source.sampleRate - 48000) > 0.5 || std::fabs(pitched.sampleRate - 48000) > 0.5)
+        throw std::runtime_error("spectral reconstruction works at 48 kHz (see: epe convert)");
+    if (pitched.numChannels() != source.numChannels()) throw std::runtime_error("spectral reconstruction: channel count mismatch");
+    const double sr = 48000, K = 1.0 / pitchRatio(semitones);
+    const std::size_t N = pitched.numFrames(), ch = pitched.numChannels();
+    ReconstructionResult R;
+    const double top = contentTopHz(source), junction = top / K;
+    R.sourceTopHz = top; R.junctionHz = junction;
+    const int octaves = std::max(0, int(std::ceil(std::log2(20000.0 / junction) - 0.05)));
+    R.base = AudioBuffer(ch, N, sr);
+    R.base.channels = octaves ? bandFilter(pitched.channels, 0, junction, sr) : pitched.channels;
+    R.highs = AudioBuffer(ch, N, sr);
+    if (!octaves || energy(source.channels) <= 0 || energy(R.base.channels) <= 0) { R.report = "nothing to rebuild"; return R; }
+
+    const Donor donor = prepareDonor(source.channels, top, sr);
+    // x: the sound so far, sped up so that its content ends at top/2.
+    double speed = K / 2;
+    Channels x = resampleAll(R.base.channels, speed, std::size_t(std::llround(double(N) / speed)));
+    std::vector<double> centre{std::log2(junction)}, lift{0.0};
+    const double baseEnergy = energy(R.base.channels);
+    const double sourceBase = energy(bandFilter(source.channels, 0, junction, sr));
+    for (int j = 0; j < octaves; ++j) {
+        const Channels h = graftOctave(x, donor, top, sr);
+        const Channels layer = resampleAll(h, 1.0 / speed, N);
+        for (std::size_t c = 0; c < ch; ++c) for (std::size_t i = 0; i < N; ++i) R.highs.channels[c][i] += layer[c][i];
+        // Distance to the balance of the source, for the brightness control.
+        const double lo = junction * std::exp2(j), hi = std::min(20000.0, 2 * lo);
+        const double want = baseEnergy * energy(bandFilter(source.channels, lo, hi, sr)) / (sourceBase + 1e-30);
+        lift.push_back(std::clamp(10 * std::log10((want + 1e-30) / (energy(bandFilter(layer, lo, hi, sr)) + 1e-30)), 0.0, 60.0));
+        centre.push_back(std::log2(std::sqrt(lo * hi)));
+        if (j + 1 < octaves) {
+            for (std::size_t c = 0; c < ch; ++c) for (std::size_t i = 0; i < x[c].size(); ++i) x[c][i] += h[c][i];
+            x = resampleAll(x, 0.5, 2 * x[0].size());
+            speed /= 2;
+        }
+    }
+    const double amount = std::clamp(S.brightness, 0.0, 100.0) / 100.0;
+    if (amount > 0) applyCurve(R.highs.channels, sr, [&](double f) {
+        const double u = std::log2(std::max(f, 1.0));
+        if (u <= centre.front()) return 0.0;
+        for (std::size_t i = 1; i < centre.size(); ++i)
+            if (u < centre[i]) return amount * (lift[i - 1] + (lift[i] - lift[i - 1]) * (u - centre[i - 1]) / (centre[i] - centre[i - 1]));
+        return amount * lift.back();
+    });
+    char text[200];
+    std::snprintf(text, sizeof text, "highs: source content up to %.1f kHz, %d octaves rebuilt above %.0f Hz, highs %.1f dB relative to the base",
+                  top / 1000, octaves, junction, 10 * std::log10(energy(R.highs.channels) / baseEnergy + 1e-30));
+    R.report = text;
+    return R;
+}
+
+} // namespace epe

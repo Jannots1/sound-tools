@@ -12,6 +12,7 @@
 #include "core/AudioFile.h"
 #include "pitch/IPitchEngine.h"
 #include "pitch/Resampler.h"
+#include "reconstruction/SpectralReconstruction.h"
 
 namespace fs = std::filesystem;
 
@@ -115,13 +116,27 @@ int runBenchmark(const BenchmarkOptions &opt, std::ostream &log) {
                 catch (const std::exception &e) { log << "   " << id << ": FAILED " << e.what() << "\n"; continue; }
                 r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                 r.report = engine->report();
-                r.bad = badSamples(r.audio);
-                r.loudness = activeLoudness(r.audio);
-                r.peak = peakDbfs(r.audio);
-                r.corr = stereoCorrelation(r.audio);
-                const double expected = r.preservesDuration ? inOnset * dur : inOnset / pitchRatio(st);
-                r.onsetShiftMs = 1000.0 * (firstOnsetSeconds(r.audio) - expected);
-                renders.push_back(std::move(r));
+                auto add = [&](Render v) {
+                    v.bad = badSamples(v.audio);
+                    v.loudness = activeLoudness(v.audio);
+                    v.peak = peakDbfs(v.audio);
+                    v.corr = stereoCorrelation(v.audio);
+                    const double expected = v.preservesDuration ? inOnset * dur : inOnset / pitchRatio(st);
+                    v.onsetShiftMs = 1000.0 * (firstOnsetSeconds(v.audio) - expected);
+                    renders.push_back(std::move(v));
+                };
+                add(r);
+                for (double h : opt.highs) {
+                    ReconstructionSettings rs; rs.brightness = h;
+                    const auto t1 = std::chrono::steady_clock::now();
+                    auto res = reconstructHighs(r.audio, src, st, rs);
+                    Render v = r;
+                    v.seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
+                    std::ostringstream o; o << r.label << "-h" << h; v.label = o.str(); v.report = res.report;
+                    for (std::size_t c = 0; c < v.audio.numChannels(); ++c)
+                        for (std::size_t i = 0; i < v.audio.numFrames(); ++i) v.audio.channels[c][i] = res.base.channels[c][i] + res.highs.channels[c][i];
+                    add(std::move(v));
+                }
             }
             if (renders.empty()) continue;
             double target = 0;

@@ -43,6 +43,7 @@ FetchContent_MakeAvailable(dr_libs signalsmith-linear signalsmith-stretch)
 # ---------------------------------------------------------------------------
 add_library(epe_core STATIC
     src/core/AudioFile.cpp
+    src/core/Fft.cpp
     src/analysis/Loudness.cpp
     src/analysis/Onset.cpp
     src/pitch/Resampler.cpp
@@ -50,6 +51,7 @@ add_library(epe_core STATIC
     src/pitch/SelectionEngine.cpp
     src/pitch/SignalsmithEngine.cpp
     src/pitch/PitchEngineFactory.cpp
+    src/reconstruction/SpectralReconstruction.cpp
     src/app/Benchmark.cpp
     src/app/TestSignals.cpp)
 
@@ -84,5 +86,7 @@ if(EPE_BUILD_TESTS)
     if(MSVC)
         target_compile_definitions(epe_tests PRIVATE _USE_MATH_DEFINES NOMINMAX)
     endif()
-    add_test(NAME epe_tests COMMAND epe_tests)
+    foreach(part RANGE 3)   # four parts, so that ctest -j runs them side by side
+        add_test(NAME epe_tests_${part} COMMAND epe_tests ${part} 4)
+    endforeach()
 endif()

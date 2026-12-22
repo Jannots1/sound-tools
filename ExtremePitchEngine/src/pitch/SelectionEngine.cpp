@@ -14,11 +14,14 @@
 //   sel-texture    long pieces, long joins, faithful level and spectrum; attacks are not favoured
 // With durationFactor = 1 / pitch ratio the result is the varispeed itself.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <cstdio>
 #include <limits>
 #include <numbers>
+#include <thread>
+#include "core/Fft.h"
 #include "pitch/Engines.h"
 
 namespace epe {
@@ -44,31 +47,6 @@ Strategy strategyOf(Selection m) {
         case Selection::Transient: return {5.0, 3.0, 5.0, 0.4, 16, 80, 60, 100, 15, false, 15, 5};
         case Selection::Tonal:     return {8.0, 5.0, 3.0, 0.8, 35, 150, 250, 250, 45, true, 24, 12};
         default:                   return {5.0, 6.0, 0.4, 1.0, 25, 150, 160, 160, 15, false, 15, 8};
-    }
-}
-
-void fft(std::vector<std::complex<double>> &a) {   // in-place radix-2
-    const std::size_t n = a.size();
-    static thread_local std::vector<std::complex<double>> tw;   // exact twiddles of the largest size used
-    if (tw.size() < n / 2 || tw.size() % (n / 2)) {
-        tw.resize(n / 2);
-        for (std::size_t k = 0; k < n / 2; ++k) tw[k] = std::polar(1.0, -2 * PI * double(k) / double(n));
-    }
-    const std::size_t full = tw.size() * 2;
-    for (std::size_t i = 1, j = 0; i < n; ++i) {
-        std::size_t bit = n >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) std::swap(a[i], a[j]);
-    }
-    for (std::size_t len = 2; len <= n; len <<= 1) {
-        const std::size_t st = full / len;
-        for (std::size_t i = 0; i < n; i += len) {
-            for (std::size_t k = 0; k < len / 2; ++k) {
-                const auto u = a[i + k], v = a[i + k + len / 2] * tw[k * st];
-                a[i + k] = u + v; a[i + k + len / 2] = u - v;
-            }
-        }
     }
 }
 
@@ -344,7 +322,7 @@ void renderBand(const Channels &x, const std::vector<Segment> &seg, const Joins 
 }
 
 // Splits into `count` bands that sum back exactly to the input (raised-cosine crossovers on a log
-// frequency axis, zero phase), and hands each band over in turn.
+// frequency axis, zero phase), and hands each band over with its index, on several threads.
 template <class F>
 void forEachBand(const AudioBuffer &v, int count, double lowHz, double highHz, F &&use) {
     std::size_t n = 1;
@@ -363,7 +341,8 @@ void forEachBand(const AudioBuffer &v, int count, double lowHz, double highHz, F
         const double u = std::clamp((std::log2(std::max(f, 1e-9) / lowHz) / octave - (edge - 1)) / 0.6 + 0.5, 0.0, 1.0);
         return 0.5 - 0.5 * std::cos(PI * u);
     };
-    for (int b = 0; b < count; ++b) {
+    std::atomic<int> todo{0};
+    auto work = [&] { for (int b; (b = todo++) < count;) {
         std::vector<std::vector<double>> band(ch, std::vector<double>(v.numFrames()));
         for (std::size_t p = 0; p < spec.size(); ++p) {
             std::vector<std::complex<double>> z(n);
@@ -378,8 +357,12 @@ void forEachBand(const AudioBuffer &v, int count, double lowHz, double highHz, F
                 if (2 * p + 1 < ch) band[2 * p + 1][i] = -z[i].imag() / double(n);
             }
         }
-        use(band, b ? lowHz * std::exp2(octave * (b - 1)) : lowHz / 2);
-    }
+        use(b, band, b ? lowHz * std::exp2(octave * (b - 1)) : lowHz / 2);
+    } };
+    std::vector<std::thread> pool;
+    for (unsigned t = 1; t < std::clamp(std::thread::hardware_concurrency(), 1u, 4u); ++t) pool.emplace_back(work);
+    work();
+    for (auto &t : pool) t.join();
 }
 
 // The three strategies are usually compared on the same sound: keep the last varispeed render.
@@ -423,11 +406,14 @@ public:
         // Whole signal first (keeps the pulses of low tones together across bands), then, for tonal
         // sounds, each band within half a period of its lowest frequency.
         const Joins shared = alignJoins(v.channels, seg, outN, in.sampleRate, S, S.maxShiftMs);
-        forEachBand(v, 10, 50.0, top * 0.7, [&](const Channels &band, double lowHz) {
+        std::vector<Channels> parts(10, Channels(v.numChannels(), std::vector<double>(std::size_t(outN), 0.0)));
+        forEachBand(v, 10, 50.0, top * 0.7, [&](int index, const Channels &band, double lowHz) {
             const Joins own = S.alignPerBand
                 ? alignJoins(band, seg, outN, in.sampleRate, S, std::min(10.0, 500.0 / lowHz), shared.src) : Joins{};
-            renderBand(band, seg, S.alignPerBand ? own : shared, outN, in.sampleRate, S, out.channels);
+            renderBand(band, seg, S.alignPerBand ? own : shared, outN, in.sampleRate, S, parts[std::size_t(index)]);
         });
+        for (const auto &part : parts)                        // fixed order: the result does not depend on the threads
+            for (std::size_t c = 0; c < part.size(); ++c) for (std::size_t i = 0; i < part[c].size(); ++i) out.channels[c][i] += part[c][i];
         const long tail = std::min<long>(outN, 480);          // short safety fade at the very end
         for (auto &c : out.channels) for (long i = 0; i < tail; ++i) c[std::size_t(outN - 1 - i)] *= double(i) / double(tail);
         const double kept = 100.0 * double(outN) / double(v.numFrames());

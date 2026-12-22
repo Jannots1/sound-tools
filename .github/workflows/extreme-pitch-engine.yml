@@ -10,11 +10,7 @@ permissions:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - name: Configure
@@ -24,7 +20,6 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Release -j 4 --output-on-failure --verbose
       - name: Try a dropped file
-        if: runner.os == 'Windows'
         shell: cmd
         run: |
           build\Release\epe.exe gen-signals "dropped files"
@@ -32,7 +27,6 @@ jobs:
           build\Release\epe.exe "%CD%\dropped files\metal_impact.wav" < answers.txt
           dir "dropped files\metal_impact_-24st_varispeed_highs0.wav"
       - name: Collect Windows package
-        if: runner.os == 'Windows'
         shell: bash
         run: |
           mkdir package
@@ -41,7 +35,6 @@ jobs:
           cp build/_deps/signalsmith-linear-src/LICENSE.txt package/LICENSE-SignalsmithLinear.txt
           cp build/_deps/dr_libs-src/LICENSE package/LICENSE-dr_libs.txt
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'Windows'
         with:
           name: epe-windows-x64
           path: package

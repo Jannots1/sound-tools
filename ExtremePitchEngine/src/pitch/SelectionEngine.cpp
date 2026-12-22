@@ -421,7 +421,7 @@ public:
         if (s.durationFactor >= K * 0.999) return v;
         const Strategy S = strategyOf(mode_);
         const long outN = std::lround(double(in.numFrames()) * s.durationFactor);
-        const double top = 0.5 * in.sampleRate / K;
+        const double top = 0.5 * in.sampleRate / std::max(1.0, K);
         const Features F = analyse(v, top, stages.next(cost.analysis));
         const auto seg = planPath(F, outN / HOP + 1, K / s.durationFactor, S, stages.next(cost.path));
         AudioBuffer out(v.numChannels(), std::size_t(outN), in.sampleRate);

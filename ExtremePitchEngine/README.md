@@ -12,8 +12,8 @@ Drag one or more WAV files onto `epe.exe`, answer four questions (Enter accepts 
 next to each file. See `HOW_TO_USE.txt`.
 Latest version, always at the same address:
 [ExtremePitchEngine_Windows.zip](https://github.com/Jannots1/sound-tools/releases/download/epe-latest/ExtremePitchEngine_Windows.zip).
-After that, double-click `Update.bat` in the folder. Files above 48 kHz are converted to 48 kHz first; their content above 24 kHz is
-not used.
+After that, double-click `Update.bat` in the folder. Files at 96 or 192 kHz are
+used as they are (see below).
 
 ## Engines
 
@@ -28,6 +28,17 @@ not used.
 
 `varispeed` is the reference: it has no spectral processing, but it changes the duration.
 All engines implement `src/pitch/IPitchEngine.h`.
+
+## 96 and 192 kHz recordings
+
+Their ultrasonic content is real sound that a pitch-down brings into hearing range, so nothing is converted: a 192 kHz file
+at -24 `varispeed` gives back its own samples, played four times slower. The engine measures how high the recording
+really goes, by comparing its loudest and quietest moments; above that there is only noise, and `--highs` rebuilds from
+there. A file that was converted up from 48 kHz is recognized and treated as a 48 kHz file.
+
+On a ceramic mug at 192 kHz (real content up to at least 88 kHz), the rebuilt highs of the 48 kHz path were 14 dB too
+loud at 12-19 kHz at -24; now they are the recording. At -48 the real sound goes up to 5 kHz instead of 1.25 kHz.
+Real highs are usually darker than rebuilt ones: raise `--highs` if needed. `--convert` gives the old behaviour.
 
 ## Segment selection (`sel-*`)
 
@@ -54,11 +65,11 @@ fine envelope just below the junction) and grafts the octave the source really h
 distorted, or added as noise.
 
 - `--highs 0`: natural slope. A bigger object, darker than the source.
-- `--highs 100`: the spectral balance of the source. Values in between are a mix, in dB.
+- `--highs 100`: the spectral balance of the source. Values in between are a mix, in dB. It lifts real ultrasonic highs too.
 - `--layers`: also writes `_base.wav` and `_highs.wav`. Their sum is the output, so a fader can set the highs.
 
-This is a plausible continuation, not a recovery of ultrasonic content that was never recorded. The input must be 48 kHz
-(`epe convert`). If the source stops earlier, as after a lossy codec, that limit is detected.
+This is a plausible continuation, not a recovery of ultrasonic content that was never recorded. If the
+source stops earlier, as after a lossy codec, that limit is detected.
 
 Checked at -24 against the same five recordings at 96 or 192 kHz, really played four times slower (levels above 6 kHz):
 
@@ -112,8 +123,8 @@ epe gen-signals corpus/synthetic
 epe bench corpus results --semitones -24,-36,-48 --durations 1,2,4
 ```
 
-`process` writes 32-bit float WAV at the input's sample rate. `bench` takes a folder of WAV files (sub-folders are
-categories), converts them to 48 kHz, and renders every file with every engine at every pitch. It writes:
+`process` writes 48 kHz 32-bit float WAV. `bench` takes a folder of WAV files (sub-folders are
+categories) and renders every file with every engine at every pitch. It writes:
 
 - level-matched 32-bit float renders, named `<sound>__m36__sel-transient.wav`;
 - `results.csv`: durations, processing time, raw peak and loudness, gain applied, onset shift, stereo correlation, invalid samples;

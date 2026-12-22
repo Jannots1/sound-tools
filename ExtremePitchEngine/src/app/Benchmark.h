@@ -22,7 +22,4 @@ struct BenchmarkOptions {
 // float WAV files for listening, results.csv and info.txt. Returns 0 on success.
 int runBenchmark(const BenchmarkOptions &opt, std::ostream &log);
 
-// Converts a buffer to 48 kHz with the high-quality resampler (no change if already 48 kHz).
-AudioBuffer convertTo48k(const AudioBuffer &in);
-
 } // namespace epe

@@ -11,7 +11,7 @@
 #include "analysis/Onset.h"
 #include "core/AudioFile.h"
 #include "pitch/IPitchEngine.h"
-#include "pitch/Resampler.h"
+#include "pitch/SourceSound.h"
 #include "reconstruction/SpectralReconstruction.h"
 
 namespace fs = std::filesystem;
@@ -46,15 +46,6 @@ struct Render {
 
 } // namespace
 
-AudioBuffer convertTo48k(const AudioBuffer &in) {
-    if (std::fabs(in.sampleRate - 48000.0) < 0.5) return in;
-    const double step = in.sampleRate / 48000.0;
-    const auto n = static_cast<std::size_t>(std::llround(double(in.numFrames()) / step));
-    AudioBuffer out(in.numChannels(), n, 48000.0);
-    for (std::size_t c = 0; c < in.numChannels(); ++c) out.channels[c] = resample(in.channels[c], step, n);
-    return out;
-}
-
 int runBenchmark(const BenchmarkOptions &opt, std::ostream &log) {
     std::vector<fs::path> files;
     for (const auto &e : fs::recursive_directory_iterator(opt.corpus)) {
@@ -86,16 +77,16 @@ int runBenchmark(const BenchmarkOptions &opt, std::ostream &log) {
 
     for (const auto &file : files) {
         AudioBuffer src;
-        try { src = readWav(file); } catch (const std::exception &e) { log << "skip: " << e.what() << "\n"; continue; }
+        SourceSound sound;
+        try { src = readWav(file); sound = prepareSource(src); } catch (const std::exception &e) { log << "skip: " << e.what() << "\n"; continue; }
         const double srIn = src.sampleRate;
-        src = convertTo48k(src);
+        src = sound.atOriginalSpeed();
         const fs::path rel = fs::relative(file, opt.corpus);
         const std::string category = rel.has_parent_path() ? u8(rel.parent_path()) : "uncategorized";
         const std::string stem = u8(file.stem());
         const fs::path dir = opt.out / rel.parent_path() / stem;
         log << "== " << u8(rel) << "  (" << src.numChannels() << " ch, " << std::fixed << std::setprecision(2)
-            << src.durationSeconds() << " s" << (srIn != 48000.0 ? ", converted from " + std::to_string(int(srIn)) + " Hz" : "")
-            << ")\n";
+            << src.durationSeconds() << " s" << (srIn != 48000.0 ? ", " + sound.report() : "") << ")\n";
         writeWavFloat32(dir / (stem + "__source.wav"), src);
         const double inOnset = firstOnsetSeconds(src), inCorr = stereoCorrelation(src);
 
@@ -112,7 +103,7 @@ int runBenchmark(const BenchmarkOptions &opt, std::ostream &log) {
                 r.library = engine->library(); r.preservesDuration = engine->preservesDuration();
                 PitchSettings s; s.semitones = st; s.durationFactor = dur; s.seed = opt.seed;
                 const auto t0 = std::chrono::steady_clock::now();
-                try { r.audio = engine->process(src, s); }
+                try { r.audio = engine->process(sound.play, sound.forEngine(s)); }
                 catch (const std::exception &e) { log << "   " << id << ": FAILED " << e.what() << "\n"; continue; }
                 r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                 r.report = engine->report();
@@ -128,8 +119,9 @@ int runBenchmark(const BenchmarkOptions &opt, std::ostream &log) {
                 add(r);
                 for (double h : opt.highs) {
                     ReconstructionSettings rs; rs.brightness = h;
+                    rs.balance = &src; rs.balanceFromHz = sound.brightFromHz(st); rs.sourceSlow = sound.donorSlow;
                     const auto t1 = std::chrono::steady_clock::now();
-                    auto res = reconstructHighs(r.audio, src, st, rs);
+                    auto res = reconstructHighs(r.audio, sound.donorSound(), sound.donorSemitones(st), rs);
                     Render v = r;
                     v.seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
                     std::ostringstream o; o << r.label << "-h" << h; v.label = o.str(); v.report = res.report;

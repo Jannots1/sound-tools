@@ -19,6 +19,8 @@
 #include "core/AudioFile.h"
 #include "pitch/IPitchEngine.h"
 #include "pitch/Resampler.h"
+#include "pitch/SourceSound.h"
+#include "analysis/Bandwidth.h"
 #include "reconstruction/SpectralReconstruction.h"
 #include "core/Fft.h"
 #include "core/Parallel.h"
@@ -273,6 +275,45 @@ int main(int argc, char **argv) {
         const auto r0 = reconstructHighs(low, in, -24, a), r1 = reconstructHighs(low, in, -24, b);
         CHECK(std::fabs(r0.junctionHz - 3000) < 250, "junction " << r0.junctionHz);
         CHECK(bandDb(r1.highs, 3000, 12000) > bandDb(r0.highs, 3000, 12000) + 2, "no brighter at 100");
+    });
+
+    test("recordings above 48 kHz: the real ultrasonic content is used", [&] {
+        // Bursts with content up to `top` over a steady noise floor that covers the whole band.
+        auto hires = [](double rate, double top, double floor) {
+            AudioBuffer b(1, std::size_t(rate), rate);
+            unsigned long x = 1;
+            auto noise = [&] { x = (x * 1103515245UL + 12345UL) & 0x7fffffffUL; return double(x >> 8) / 4194304.0 - 1.0; };
+            for (std::size_t i = 0; i < b.numFrames(); ++i) b.channels[0][i] = 0.3 * noise() * std::exp(-double(i % std::size_t(rate / 4)) / (0.03 * rate));
+            b.channels = bandFilter(b.channels, 0, top, rate);
+            for (double &v : b.channels[0]) v += floor * noise();
+            return b;
+        };
+        const AudioBuffer in = hires(192000, 50000, 1e-4);
+        CHECK(std::fabs(realBandwidthHz(in) - 50000) < 7000, "content limit found at " << realBandwidthHz(in));
+        CHECK(realBandwidthHz(hires(96000, 0, 1e-4)) > 42000, "false limit at " << realBandwidthHz(hires(96000, 0, 1e-4)));
+        const SourceSound s = prepareSource(in);
+        CHECK(s.highResolution() && s.slow == 4 && s.donorSlow > 2 && s.donorSlow < 3, "prepared: slow " << s.slow << ", donor " << s.donorSlow);
+        PitchSettings p; p.semitones = -24;
+        CHECK(createEngine("varispeed")->process(s.play, s.forEngine(p)).channels == in.channels, "192 kHz at -24 is not the recording itself");
+        p.semitones = -36;
+        const AudioBuffer low = createEngine("sel-transient")->process(s.play, s.forEngine(p));
+        CHECK(low.numFrames() == 48000 && low.sampleRate == 48000, "x1 length " << low.numFrames());
+        ReconstructionSettings r; r.sourceSlow = s.donorSlow;
+        const auto res = reconstructHighs(low, s.donorSound(), s.donorSemitones(-36), r);
+        CHECK(std::fabs(res.junctionHz - realBandwidthHz(in) / 8) < 600, "junction " << res.junctionHz);
+        CHECK(bandDb(res.highs, 8000, 16000) > bandDb(res.base, 8000, 16000) + 20, "nothing rebuilt above the real content");
+        // Brightness also reaches the real highs, even when nothing has to be rebuilt.
+        const AudioBuffer original = s.atOriginalSpeed();
+        ReconstructionSettings b = r; b.brightness = 100; b.balance = &original; b.balanceFromHz = s.brightFromHz(-36);
+        const auto bright = reconstructHighs(low, s.donorSound(), s.donorSemitones(-36), b);
+        CHECK(bandDb(bright.base, 3500, 5000) >= bandDb(res.base, 3500, 5000), "real highs not brighter");
+        // A file converted up from 48 kHz has nothing more to offer: same result as the 48 kHz file.
+        const AudioBuffer plain = crackles(1.0, 1, 0);
+        AudioBuffer up(1, 192000, 192000); up.channels[0] = resample(plain.channels[0], 0.25, 192000);
+        CHECK(!prepareSource(up).highResolution() && prepareSource(up).play.sampleRate == 48000, "converted file taken for a real one, " << realBandwidthHz(up));
+        AudioBuffer from96(1, 192000, 192000); from96.channels[0] = resample(hires(96000, 0, 1e-4).channels[0], 0.5, 192000);
+        CHECK(realBandwidthHz(from96) > 41000 && realBandwidthHz(from96) < 48000, "96 kHz file converted to 192: " << realBandwidthHz(from96));
+        CHECK(!prepareSource(in, true).highResolution() && !prepareSource(plain).highResolution(), "48 kHz path");
     });
 
     test("highs: the same moment does not stutter", [&] {

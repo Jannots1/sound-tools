@@ -21,6 +21,7 @@ public:
     AudioBuffer process(const AudioBuffer &in, const PitchSettings &s) override {
         const double ratio = 1.0 / pitchRatio(s.semitones);   // duration factor, > 1 when going down
         const auto outFrames = static_cast<std::size_t>(std::llround(double(in.numFrames()) * ratio));
+        if (ratio == 1.0) return in;                          // 192 kHz recording at -24: its own samples, untouched
         AudioBuffer out(in.numChannels(), outFrames, in.sampleRate);
         const std::size_t channels = in.numChannels();
         for (std::size_t c = 0; c < channels; ++c) {

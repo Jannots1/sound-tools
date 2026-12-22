@@ -360,6 +360,32 @@ double contentTopHz(const AudioBuffer &s) {
     return limit;
 }
 
+// Brightness: lifts everything above `from`, octave by octave, part of the way to the balance of the
+// original. The same curve goes to both layers, so real and rebuilt highs stay one sound.
+static void brighten(ReconstructionResult &R, const AudioBuffer &original, double from, double brightness) {
+    const double amount = std::clamp(brightness, 0.0, 100.0) / 100.0, sr = 48000;
+    if (amount <= 0 || from <= 0 || from > 19000) return;
+    Channels full = R.base.channels;
+    for (std::size_t c = 0; c < full.size(); ++c) for (std::size_t i = 0; i < full[c].size(); ++i) full[c][i] += R.highs.channels[c][i];
+    const double body = energy(bandFilter(full, 0, from, sr)), originalBody = energy(bandFilter(original.channels, 0, from, sr));
+    std::vector<double> centre{std::log2(from)}, lift{0.0};
+    for (double lo = from; lo < 19000; lo *= 2) {
+        const double hi = std::min(20000.0, 2 * lo);
+        const double want = body * energy(bandFilter(original.channels, lo, hi, sr)) / (originalBody + 1e-30);
+        lift.push_back(std::clamp(10 * std::log10((want + 1e-30) / (energy(bandFilter(full, lo, hi, sr)) + 1e-30)), 0.0, 60.0));
+        centre.push_back(std::log2(std::sqrt(lo * hi)));
+    }
+    auto curve = [&](double f) {
+        const double u = std::log2(std::max(f, 1.0));
+        if (u <= centre.front()) return 0.0;
+        for (std::size_t i = 1; i < centre.size(); ++i)
+            if (u < centre[i]) return amount * (lift[i - 1] + (lift[i] - lift[i - 1]) * (u - centre[i - 1]) / (centre[i] - centre[i - 1]));
+        return amount * lift.back();
+    };
+    applyCurve(R.base.channels, sr, curve);
+    applyCurve(R.highs.channels, sr, curve);
+}
+
 ReconstructionResult reconstructHighs(const AudioBuffer &pitched, const AudioBuffer &source, double semitones,
                                       const ReconstructionSettings &S) {
     if (std::fabs(source.sampleRate - 48000) > 0.5 || std::fabs(pitched.sampleRate - 48000) > 0.5)
@@ -369,12 +395,13 @@ ReconstructionResult reconstructHighs(const AudioBuffer &pitched, const AudioBuf
     const std::size_t N = pitched.numFrames(), ch = pitched.numChannels();
     ReconstructionResult R;
     const double top = contentTopHz(source), junction = top / K;
-    R.sourceTopHz = top; R.junctionHz = junction;
+    R.sourceTopHz = top * S.sourceSlow; R.junctionHz = junction;
     const int octaves = std::max(0, int(std::ceil(std::log2(20000.0 / junction) - 0.05)));
     R.base = AudioBuffer(ch, N, sr);
     R.base.channels = octaves ? bandFilter(pitched.channels, 0, junction, sr) : pitched.channels;
     R.highs = AudioBuffer(ch, N, sr);
-    if (!octaves || energy(source.channels) <= 0 || energy(R.base.channels) <= 0) { R.report = "nothing to rebuild"; return R; }
+    if (energy(source.channels) <= 0 || energy(R.base.channels) <= 0) { R.report = "nothing to rebuild"; return R; }
+    if (!octaves) { R.report = "highs: all real, nothing to rebuild"; brighten(R, S.balance ? *S.balance : source, S.balanceFromHz, S.brightness); return R; }
 
     Costs cost(double(N), double(source.numFrames()), double(ch), K, octaves);
     Stages stages(S.progress, cost.total());
@@ -383,36 +410,22 @@ ReconstructionResult reconstructHighs(const AudioBuffer &pitched, const AudioBuf
     // x: the sound so far, sped up so that its content ends at top/2.
     double speed = K / 2;
     Channels x = resampleAll(R.base.channels, speed, std::size_t(std::llround(double(N) / speed)), stages.next(cost.start));
-    std::vector<double> centre{std::log2(junction)}, lift{0.0};
     const double baseEnergy = energy(R.base.channels);
-    const double sourceBase = energy(bandFilter(source.channels, 0, junction, sr));
     for (int j = 0; j < octaves; ++j) {
         cost.setOctave(j);
         const Channels h = graftOctave(x, donor, top, sr, speed, cost, stages);
         const Channels layer = resampleAll(h, 1.0 / speed, N, stages.next(cost.post));
         for (std::size_t c = 0; c < ch; ++c) for (std::size_t i = 0; i < N; ++i) R.highs.channels[c][i] += layer[c][i];
-        // Distance to the balance of the source, for the brightness control.
-        const double lo = junction * std::exp2(j), hi = std::min(20000.0, 2 * lo);
-        const double want = baseEnergy * energy(bandFilter(source.channels, lo, hi, sr)) / (sourceBase + 1e-30);
-        lift.push_back(std::clamp(10 * std::log10((want + 1e-30) / (energy(bandFilter(layer, lo, hi, sr)) + 1e-30)), 0.0, 60.0));
-        centre.push_back(std::log2(std::sqrt(lo * hi)));
         if (j + 1 < octaves) {
             for (std::size_t c = 0; c < ch; ++c) for (std::size_t i = 0; i < x[c].size(); ++i) x[c][i] += h[c][i];
             x = resampleAll(x, 0.5, 2 * x[0].size());
             speed /= 2;
         }
     }
-    const double amount = std::clamp(S.brightness, 0.0, 100.0) / 100.0;
-    if (amount > 0) applyCurve(R.highs.channels, sr, [&](double f) {
-        const double u = std::log2(std::max(f, 1.0));
-        if (u <= centre.front()) return 0.0;
-        for (std::size_t i = 1; i < centre.size(); ++i)
-            if (u < centre[i]) return amount * (lift[i - 1] + (lift[i] - lift[i - 1]) * (u - centre[i - 1]) / (centre[i] - centre[i - 1]));
-        return amount * lift.back();
-    });
+    brighten(R, S.balance ? *S.balance : source, S.balanceFromHz > 0 ? S.balanceFromHz : junction, S.brightness);
     char text[200];
     std::snprintf(text, sizeof text, "highs: source content up to %.1f kHz, %d octaves rebuilt above %.0f Hz, highs %.1f dB relative to the base",
-                  top / 1000, octaves, junction, 10 * std::log10(energy(R.highs.channels) / baseEnergy + 1e-30));
+                  R.sourceTopHz / 1000, octaves, junction, 10 * std::log10(energy(R.highs.channels) / baseEnergy + 1e-30));
     R.report = text;
     return R;
 }

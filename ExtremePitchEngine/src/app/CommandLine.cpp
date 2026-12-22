@@ -14,6 +14,7 @@
 #include "app/TestSignals.h"
 #include "core/AudioFile.h"
 #include "pitch/IPitchEngine.h"
+#include "pitch/SourceSound.h"
 #include "reconstruction/SpectralReconstruction.h"
 
 namespace fs = std::filesystem;
@@ -32,12 +33,13 @@ Usage:
       List the pitch engines built into this executable.
   epe process <input.wav> <output.wav> --engine <id> --semitones <st>
               [--duration <factor>] [--highs <0-100>] [--layers] [--convert] [--seed <n>]
-      Pitch one file down. Output: 32-bit float WAV, same sample rate as the input.
+      Pitch one file down. Output: 48 kHz 32-bit float WAV.
+      Recordings above 48 kHz are used as they are: their real ultrasonic content comes down.
       --duration: output / input duration, 1 (default) up to the varispeed factor (4 / 8 / 16).
-      --highs: rebuild the empty octaves from the recording itself (48 kHz input).
+      --highs: rebuild the empty octaves from the recording itself.
                0 = natural slope, 100 = spectral balance of the source.
       --layers: also write <output>_base.wav and <output>_highs.wav; their sum is the output.
-      --convert: bring the input to 48 kHz first if needed.
+      --convert: convert to 48 kHz first, which discards the ultrasonic content (for comparisons).
   epe bench <corpus_dir> <out_dir> [--semitones -24,-36,-48] [--engines id,id,...]
               [--durations 1,2,4] [--highs 0,40] [--no-level-match]
       Render every WAV of the corpus (sub-folders = categories) with every engine and pitch.
@@ -111,14 +113,16 @@ int cmdProcess(const Args &a) {
     if (a.has("highs") && !(toNumber(a.get("highs"), "highs") >= 0 && toNumber(a.get("highs"), "highs") <= 100))
         throw std::invalid_argument("highs must be between 0 and 100");
     if (a.has("layers") && !a.has("highs")) throw std::invalid_argument("--layers needs --highs");
-    AudioBuffer in = readWav(toPath(a.positional[0]));
-    if (a.has("convert")) in = convertTo48k(in);
-    if (std::fabs(in.sampleRate - 48000.0) > 0.5)
-        std::cerr << "note: input is " << in.sampleRate << " Hz; the engine is designed for 48 kHz (see: epe convert)\n";
+    const AudioBuffer file = readWav(toPath(a.positional[0]));
+    const SourceSound sound = prepareSource(file, a.has("convert"));
+    if (!sound.report().empty()) std::cout << sound.report() << "\n" << std::flush;
+    const AudioBuffer &in = sound.play, &donor = sound.donorSound();
+    const double semitones = s.semitones;
+    s = sound.forEngine(s);
     const bool withHighs = a.has("highs");
     const double lengthened = engine->preservesDuration() ? s.durationFactor : 1 / pitchRatio(s.semitones);
     const double engineCost = engine->estimatedSeconds(in.numFrames(), in.numChannels(), s);
-    const double highsCost = withHighs ? reconstructionSeconds(std::size_t(double(in.numFrames()) * lengthened), in.numFrames(), in.numChannels(), s.semitones) : 0;
+    const double highsCost = withHighs ? reconstructionSeconds(std::size_t(double(in.numFrames()) * lengthened), donor.numFrames(), in.numChannels(), sound.donorSemitones(semitones)) : 0;
     const auto t0 = std::chrono::steady_clock::now();
     ProgressBar bar(std::cout, outputIsWindow(), toUtf8(toPath(a.positional[0]).filename()));
     Stages stages([&](double f) { bar.set(f); }, engineCost + highsCost);
@@ -129,7 +133,11 @@ int cmdProcess(const Args &a) {
         ReconstructionSettings r;
         r.progress = stages.next(highsCost);
         r.brightness = toNumber(a.get("highs"), "highs");
-        auto res = reconstructHighs(out, in, s.semitones, r);
+        AudioBuffer original;
+        if (r.brightness > 0) { original = sound.atOriginalSpeed(); r.balance = &original; }
+        r.balanceFromHz = sound.brightFromHz(semitones);
+        r.sourceSlow = sound.donorSlow;
+        auto res = reconstructHighs(out, donor, sound.donorSemitones(semitones), r);
         highs = res.report;
         for (std::size_t c = 0; c < out.numChannels(); ++c)
             for (std::size_t i = 0; i < out.numFrames(); ++i) out.channels[c][i] = res.base.channels[c][i] + res.highs.channels[c][i];
@@ -144,7 +152,7 @@ int cmdProcess(const Args &a) {
     writeWavFloat32(toPath(a.positional[1]), out);
     bar.finish();
     const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    std::cout << engine->id() << ": " << in.durationSeconds() << " s -> " << out.durationSeconds() << " s in "
+    std::cout << engine->id() << ": " << file.durationSeconds() << " s -> " << out.durationSeconds() << " s in "
               << sec << " s, peak " << peakDbfs(out) << " dBFS\n";
     if (!highs.empty()) std::cout << highs << "\n";
     if (!engine->report().empty()) std::cout << engine->report() << "\n";
@@ -204,9 +212,7 @@ int cmdDropped(const std::vector<std::string> &files) {
         if (files.size() > 1) std::cout << "File " << ++number << " of " << files.size() << ": ";
         std::cout << toUtf8(in.filename()) << "\n" << std::flush;
         try {
-            const double rate = readWav(in).sampleRate;
-            if (rate > 48500) std::cout << "note: " << rate / 1000 << " kHz file, converted to 48 kHz first (its content above 24 kHz is not used)\n";
-            std::vector<std::string> a{"epe", "process", f, toUtf8(out), "--engine", engine, "--semitones", "-" + st, "--convert"};
+            std::vector<std::string> a{"epe", "process", f, toUtf8(out), "--engine", engine, "--semitones", "-" + st};
             if (len != "v") { a.push_back("--duration"); a.push_back(len); }
             if (highs != "n") { a.push_back("--highs"); a.push_back(highs); }
             if (cmdProcess(parse(a, 2, {"layers", "convert"}))) throw std::runtime_error("could not process the file");

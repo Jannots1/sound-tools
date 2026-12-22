@@ -15,6 +15,10 @@ Extreme Pitch Engine - how to use
      rock_-48st_x1_transient_highs0.wav
    Your original file is never changed, and an existing result is never overwritten.
 
+Use your original 96 or 192 kHz recordings when you have them: their real ultrasonic
+content comes down with the sound, which is better than any rebuilt highs.
+Too dark? Try Highs = 30 or 50.
+
 Start with short sounds: a few seconds of sound take about 10 seconds, 30 seconds of sound take one to several minutes.
 
 New version: double-click Update.bat. It downloads the latest version into this folder.

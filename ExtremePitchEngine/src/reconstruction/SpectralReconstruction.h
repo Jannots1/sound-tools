@@ -21,13 +21,19 @@ struct ReconstructionSettings {
     // 0: natural slope. The level falls a little faster with every octave, as measured on recordings
     // made at 96 and 192 kHz: a bigger object, darker. 100: the spectral balance of the source.
     double brightness = 0.0;
+    // For recordings above 48 kHz, whose `source` is a slowed-down copy (see SourceSound): the original
+    // at its own speed, which sets the balance for `brightness`, and where the lift starts. By default
+    // they are the source itself and the junction.
+    const AudioBuffer *balance = nullptr;
+    double balanceFromHz = 0;
+    double sourceSlow = 1;            // how much slower than the original `source` is (for the report)
     ProgressFn progress;              // optional
 };
 
 struct ReconstructionResult {
     AudioBuffer base;                 // the pitched sound, below the junction
     AudioBuffer highs;                // the rebuilt octaves; base + highs is the full sound
-    double sourceTopHz = 0;           // highest frequency with real content in the source
+    double sourceTopHz = 0;           // highest frequency with real content in the original
     double junctionHz = 0;
     std::string report;
 };

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ExtremePitchEngine VERSION 0.3.0 LANGUAGES CXX)
+project(ExtremePitchEngine VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -45,9 +45,11 @@ add_library(epe_core STATIC
     src/core/AudioFile.cpp
     src/core/Fft.cpp
     src/core/Parallel.cpp
+    src/analysis/Bandwidth.cpp
     src/analysis/Loudness.cpp
     src/analysis/Onset.cpp
     src/pitch/Resampler.cpp
+    src/pitch/SourceSound.cpp
     src/pitch/VarispeedEngine.cpp
     src/pitch/SelectionEngine.cpp
     src/pitch/SignalsmithEngine.cpp

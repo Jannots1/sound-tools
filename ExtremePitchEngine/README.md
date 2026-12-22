@@ -6,6 +6,12 @@ Offline pitch-down of sound effects by **-24 to -48 semitones**. C++20, command 
 comparison) lose far too much detail next to the varispeed. The `sel-*` engines take a different approach: they keep
 intact pieces of the varispeed and leave the rest out. `--highs` rebuilds the empty top octaves (first version).
 
+## Easiest way to use it (Windows)
+
+Drag one or more WAV files onto `epe.exe`, answer four questions (Enter accepts the default), and the result is written
+next to each file. See `HOW_TO_USE.txt`. Files above 48 kHz are converted to 48 kHz first; their content above 24 kHz is
+not used.
+
 ## Engines
 
 | id | Engine | Duration |

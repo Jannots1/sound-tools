@@ -130,7 +130,7 @@ std::vector<long> matchPath(const Features &X, const Features &D, const std::vec
     std::vector<double> cost(std::size_t(nD), INF), next(std::size_t(nD), INF);
     std::vector<long> from(std::size_t(nT), 0), lowOf(std::size_t(nT), 0);
     std::vector<std::uint8_t> jumped(std::size_t(nT) * std::size_t((W + 7) / 8), 0);
-    std::vector<long> heard(std::size_t(nD), -(1L << 40));
+    std::vector<long> heard(std::size_t(nD), std::numeric_limits<long>::min() / 2);
     auto previous = [&](long t, long q) {
         const long k = q - lowOf[std::size_t(t)];
         const bool j = jumped[std::size_t(t) * std::size_t((W + 7) / 8) + std::size_t(k / 8)] >> (k % 8) & 1;

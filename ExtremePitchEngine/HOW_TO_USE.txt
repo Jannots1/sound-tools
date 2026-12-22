@@ -1,0 +1,16 @@
+Extreme Pitch Engine - how to use
+
+1. Unzip this folder anywhere (for example on the Desktop).
+2. Drag one or more WAV files onto the epe.exe icon.
+   If Windows shows a blue "protected your PC" window (the program is not signed):
+   More info > Run anyway.
+3. A black window asks four questions. Press Enter to accept the value in [brackets].
+     Semitones down   24 to 48
+     Length           1 = same as the original, 4 = 4 times longer, v = varispeed (tape)
+     Kind of sound    1 = impacts and crackles, 2 = ringing or tonal, 3 = steady texture
+     Highs            0 = natural, 100 = as bright as the original, n = none
+4. The result is written next to your file, for example:
+     rock_-48st_x1_transient_highs0.wav
+   Your original file is never changed, and an existing result is never overwritten.
+
+Start with short sounds: a few seconds of sound take about 10 seconds, 30 seconds of sound take one to several minutes.

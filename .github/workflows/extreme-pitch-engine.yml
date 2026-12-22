@@ -23,12 +23,20 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release -j 4 --output-on-failure --verbose
+      - name: Try a dropped file
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          build\Release\epe.exe gen-signals "dropped files"
+          (echo 24& echo v& echo.& echo.) > answers.txt
+          build\Release\epe.exe "%CD%\dropped files\metal_impact.wav" < answers.txt
+          dir "dropped files\metal_impact_-24st_varispeed_highs0.wav"
       - name: Collect Windows package
         if: runner.os == 'Windows'
         shell: bash
         run: |
           mkdir package
-          cp build/Release/epe.exe ExtremePitchEngine/README.md ExtremePitchEngine/THIRD_PARTY.md package/
+          cp build/Release/epe.exe ExtremePitchEngine/HOW_TO_USE.txt ExtremePitchEngine/README.md ExtremePitchEngine/THIRD_PARTY.md package/
           cp build/_deps/signalsmith-stretch-src/LICENSE.txt package/LICENSE-SignalsmithStretch.txt
           cp build/_deps/signalsmith-linear-src/LICENSE.txt package/LICENSE-SignalsmithLinear.txt
           cp build/_deps/dr_libs-src/LICENSE package/LICENSE-dr_libs.txt

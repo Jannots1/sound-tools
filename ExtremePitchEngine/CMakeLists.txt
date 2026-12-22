@@ -53,6 +53,7 @@ add_library(epe_core STATIC
     src/pitch/PitchEngineFactory.cpp
     src/reconstruction/SpectralReconstruction.cpp
     src/app/Benchmark.cpp
+    src/app/CommandLine.cpp
     src/app/TestSignals.cpp)
 
 find_package(Threads REQUIRED)
@@ -64,13 +65,13 @@ target_link_libraries(epe_core PRIVATE signalsmith-linear)
 target_compile_definitions(epe_core PUBLIC EPE_VERSION="${PROJECT_VERSION}")
 
 if(MSVC)
-    target_compile_options(epe_core PRIVATE /W4 /bigobj /permissive-)
+    target_compile_options(epe_core PRIVATE /W4 /we4293 /bigobj /permissive-)   # 4293: long is 32 bits on Windows
     target_compile_definitions(epe_core PRIVATE _USE_MATH_DEFINES NOMINMAX _CRT_SECURE_NO_WARNINGS)
 else()
     target_compile_options(epe_core PRIVATE -Wall -Wextra)
 endif()
 
-add_executable(epe src/app/main.cpp src/app/CommandLine.cpp)
+add_executable(epe src/app/main.cpp)
 if(WIN32)
     target_link_libraries(epe PRIVATE shell32)
 endif()

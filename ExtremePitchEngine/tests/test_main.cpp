@@ -1,6 +1,7 @@
 // Test suite: run with ctest -j or ./epe_tests (everything) or ./epe_tests 0 4 (one quarter). No external framework.
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <numbers>
@@ -10,6 +11,7 @@
 #include "analysis/Loudness.h"
 #include "analysis/Onset.h"
 #include "app/Benchmark.h"
+#include "app/CommandLine.h"
 #include "app/TestSignals.h"
 #include "core/AudioFile.h"
 #include "pitch/IPitchEngine.h"
@@ -313,6 +315,36 @@ int main(int argc, char **argv) {
         PitchSettings s; s.semitones = -48;
         const auto r = reconstructHighs(createEngine("sel-transient")->process(in, s), in, -48);
         for (double v : r.highs.channels[0]) if (!std::isfinite(v)) { CHECK(false, "non-finite sample"); break; }
+    });
+
+    test("dropped files: questions, defaults, names, no overwriting", [&] {
+        const fs::path dir = tmp / fs::path(u8"dropped \u00e9 & co");
+        fs::create_directories(dir);
+        AudioBuffer in = crackles(0.4, 2, 0);
+        writeWavFloat32(dir / "a sound.wav", in);
+        AudioBuffer hires(1, 38400, 96000);
+        for (std::size_t i = 0; i < 38400; ++i) hires.channels[0][i] = 0.2 * std::sin(0.05 * double(i)) * std::exp(-double(i) / 9000);
+        writeWavFloat32(dir / "hires.wav", hires);
+        auto run = [&](const std::vector<std::string> &names, const std::string &answers) {
+            std::vector<std::string> args{"epe"};
+            for (auto &n : names) { const auto u = (dir / n).u8string(); args.emplace_back(u.begin(), u.end()); }
+            std::istringstream typed(answers); std::ostringstream shown;
+            auto *i = std::cin.rdbuf(typed.rdbuf()); auto *o = std::cout.rdbuf(shown.rdbuf());
+            std::cin.clear();
+            const int code = runCommandLine(args);
+            std::cin.rdbuf(i); std::cout.rdbuf(o); std::cin.clear();
+            return code;
+        };
+        CHECK(run({"a sound.wav", "hires.wav"}, "") == 0, "defaults");             // Enter everywhere
+        CHECK(readWav(dir / "a sound_-48st_x1_transient_highs0.wav").numFrames() == in.numFrames(), "default length");
+        CHECK(readWav(dir / "hires_-48st_x1_transient_highs0.wav").sampleRate == 48000, "96 kHz input");
+        CHECK(run({"a sound.wav"}, "\n\n\n\n\n") == 0 && fs::exists(dir / "a sound_-48st_x1_transient_highs0_2.wav"), "existing file kept");
+        CHECK(run({"a sound.wav"}, "abc\n-24\nV\nn\n\n") == 0, "wrong answer, then varispeed");
+        CHECK(readWav(dir / "a sound_-24st_varispeed.wav").numFrames() == 4 * in.numFrames(), "varispeed length");
+        CHECK(run({"a sound.wav"}, "24\n9\n2\n2\n30\n\n") == 0, "length out of range, then 2");
+        CHECK(readWav(dir / "a sound_-24st_x2_tonal_highs30.wav").numFrames() == 2 * in.numFrames(), "x2 length");
+        std::ofstream(dir / "not audio.wav") << "hello";
+        CHECK(run({"not audio.wav", "a sound.wav"}, "24\nv\nn\n\n") == 1 && fs::exists(dir / "a sound_-24st_varispeed_2.wav"), "one bad file does not stop the others");
     });
 
     test("benchmark runs on the synthetic signals (one pitch, all engines)", [&] {

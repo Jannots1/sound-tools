@@ -1,7 +1,10 @@
 #include "app/CommandLine.h"
 
 #include <chrono>
+#include <cctype>
 #include <cmath>
+#include <filesystem>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -17,18 +20,23 @@ namespace fs = std::filesystem;
 namespace epe {
 namespace {
 
-const char *USAGE = R"(Extreme Pitch Engine - offline extreme pitch-down (phase 1: pitch engines and benchmark)
+const char *USAGE = R"(Extreme Pitch Engine - offline extreme pitch-down
+
+Easiest: drag one or more WAV files onto the epe.exe icon and answer the questions.
 
 Usage:
+  epe <file.wav> [more files]
+      Same as dragging the files onto the icon: asks for the settings, writes next to each file.
   epe engines
       List the pitch engines built into this executable.
   epe process <input.wav> <output.wav> --engine <id> --semitones <st>
-              [--duration <factor>] [--highs <0-100>] [--layers] [--seed <n>]
+              [--duration <factor>] [--highs <0-100>] [--layers] [--convert] [--seed <n>]
       Pitch one file down. Output: 32-bit float WAV, same sample rate as the input.
       --duration: output / input duration, 1 (default) up to the varispeed factor (4 / 8 / 16).
       --highs: rebuild the empty octaves from the recording itself (48 kHz input).
                0 = natural slope, 100 = spectral balance of the source.
       --layers: also write <output>_base.wav and <output>_highs.wav; their sum is the output.
+      --convert: bring the input to 48 kHz first if needed.
   epe bench <corpus_dir> <out_dir> [--semitones -24,-36,-48] [--engines id,id,...]
               [--durations 1,2,4] [--highs 0,40] [--no-level-match]
       Render every WAV of the corpus (sub-folders = categories) with every engine and pitch.
@@ -98,6 +106,7 @@ int cmdProcess(const Args &a) {
     if (s.durationFactor < 1 || s.durationFactor > 1 / pitchRatio(s.semitones) + 1e-9) throw std::invalid_argument("duration must be between 1 and the varispeed factor");
     s.seed = static_cast<unsigned long>(toNumber(a.get("seed", "1"), "seed"));
     AudioBuffer in = readWav(toPath(a.positional[0]));
+    if (a.has("convert")) in = convertTo48k(in);
     if (std::fabs(in.sampleRate - 48000.0) > 0.5)
         std::cerr << "note: input is " << in.sampleRate << " Hz; the engine is designed for 48 kHz (see: epe convert)\n";
     const auto t0 = std::chrono::steady_clock::now();
@@ -129,6 +138,73 @@ int cmdProcess(const Args &a) {
     return 0;
 }
 
+std::string toUtf8(const fs::path &p) { const auto u = p.u8string(); return std::string(u.begin(), u.end()); }
+
+// Asks until `accept` returns true. An empty answer, or the end of the input, takes the default.
+std::string ask(const std::string &question, const std::string &def, const std::function<bool(const std::string &)> &accept) {
+    for (;;) {
+        std::cout << question << " [" << def << "]: " << std::flush;
+        std::string line;
+        if (!std::getline(std::cin, line)) { std::cout << "\n"; return def; }
+        std::string v;
+        for (char c : line) if (!std::isspace(static_cast<unsigned char>(c))) v += char(std::tolower(static_cast<unsigned char>(c)));
+        if (v.empty()) return def;
+        if (accept(v)) return v;
+        std::cout << "  Not understood, please try again.\n";
+    }
+}
+
+bool numberBetween(const std::string &s, double lo, double hi) {
+    try { const double v = toNumber(s, "number"); return v >= lo && v <= hi; } catch (const std::exception &) { return false; }
+}
+
+// Files dropped on the icon: a few questions, then one render next to each file.
+int cmdDropped(const std::vector<std::string> &files) {
+    std::cout << "Extreme Pitch Engine " << EPE_VERSION << "\n\n";
+    for (auto &f : files) std::cout << "  " << toUtf8(toPath(f).filename()) << "\n";
+    std::cout << "\nPress Enter to accept the value in [brackets].\n\n";
+
+    std::string st = ask("How many semitones down? 24 to 48", "48",
+                         [](const std::string &v) { return numberBetween(v[0] == '-' ? v.substr(1) : v, 24, 48); });
+    if (st[0] == '-') st.erase(0, 1);
+    std::ostringstream most;
+    most << std::floor(10 / pitchRatio(-toNumber(st, "semitones"))) / 10;
+    const double longest = toNumber(most.str(), "length");
+    const std::string len = ask("Length? 1 = same as the original, up to " + most.str() + " = times longer, v = varispeed (tape)", "1",
+                                [&](const std::string &v) { return v == "v" || numberBetween(v, 1, longest); });
+    std::string engine = "varispeed";
+    if (len != "v") {
+        const std::string kind = ask("Kind of sound? 1 = impacts and crackles, 2 = ringing or tonal, 3 = steady texture", "1",
+                                     [](const std::string &v) { return v == "1" || v == "2" || v == "3"; });
+        engine = kind == "1" ? "sel-transient" : kind == "2" ? "sel-tonal" : "sel-texture";
+    }
+    const std::string highs = ask("Highs? 0 = natural, 100 = as bright as the original, n = none", "0",
+                                  [](const std::string &v) { return v == "n" || numberBetween(v, 0, 100); });
+
+    int failed = 0;
+    for (auto &f : files) {
+        const fs::path in = toPath(f);
+        const std::string name = toUtf8(in.stem()) + "_-" + st + "st_" + (len == "v" ? "varispeed" : "x" + len)
+                               + (len == "v" ? "" : "_" + engine.substr(4)) + (highs == "n" ? "" : "_highs" + highs);
+        fs::path out = in.parent_path() / toPath(name + ".wav");
+        for (int i = 2; fs::exists(out); ++i) out = in.parent_path() / toPath(name + "_" + std::to_string(i) + ".wav");   // never overwrite
+        std::cout << "\nWorking on " << toUtf8(in.filename()) << " ...\n" << std::flush;
+        try {
+            const double rate = readWav(in).sampleRate;
+            if (rate > 48500) std::cout << "note: " << rate / 1000 << " kHz file, converted to 48 kHz first (its content above 24 kHz is not used)\n";
+            std::vector<std::string> a{"epe", "process", f, toUtf8(out), "--engine", engine, "--semitones", "-" + st, "--convert"};
+            if (len != "v") { a.push_back("--duration"); a.push_back(len); }
+            if (highs != "n") { a.push_back("--highs"); a.push_back(highs); }
+            if (cmdProcess(parse(a, 2, {"layers", "convert"}))) throw std::runtime_error("could not process the file");
+            std::cout << "Done: " << toUtf8(out) << "\n";
+        } catch (const std::exception &e) { std::cout << "error: " << e.what() << "\n"; ++failed; }
+    }
+    std::cout << "\nPress Enter to close." << std::flush;
+    std::string line; std::getline(std::cin, line);
+    std::cout << "\n";
+    return failed ? 1 : 0;
+}
+
 int cmdBench(const Args &a) {
     if (a.positional.size() != 2) { std::cerr << USAGE; return 2; }
     BenchmarkOptions o;
@@ -152,8 +228,14 @@ int cmdBench(const Args &a) {
 
 int runCommandLine(const std::vector<std::string> &args) {
     try {
-        if (args.size() < 2) { std::cout << USAGE; return 2; }
+        if (args.size() < 2) {                       // also a double click on the icon: keep the window open
+            std::cout << USAGE << "\nPress Enter to close." << std::flush;
+            std::string line; std::getline(std::cin, line);
+            return 2;
+        }
         const std::string cmd = args[1];
+        std::error_code ec;
+        if (fs::is_regular_file(toPath(cmd), ec)) return cmdDropped({args.begin() + 1, args.end()});
         if (cmd == "--version") { std::cout << "epe " << EPE_VERSION << "\n"; return 0; }
         if (cmd == "--help" || cmd == "help") { std::cout << USAGE; return 0; }
         if (cmd == "engines") {
@@ -163,7 +245,7 @@ int runCommandLine(const std::vector<std::string> &args) {
             }
             return 0;
         }
-        if (cmd == "process") return cmdProcess(parse(args, 2, {"layers"}));
+        if (cmd == "process") return cmdProcess(parse(args, 2, {"layers", "convert"}));
         if (cmd == "bench") return cmdBench(parse(args, 2, {"no-level-match"}));
         if (cmd == "gen-signals") {
             auto a = parse(args, 2, {});

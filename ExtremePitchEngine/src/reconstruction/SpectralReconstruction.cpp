@@ -8,6 +8,7 @@
 #include <numbers>
 #include <stdexcept>
 #include "core/Fft.h"
+#include "core/Parallel.h"
 #include "core/ProcessingSettings.h"
 #include "pitch/Resampler.h"
 
@@ -68,14 +69,15 @@ Features analyse(const Channels &x, double top, double sr) {
     for (int k = 0; k < BANDS; ++k)
         for (int b = 0; b < N / 2; ++b)
             weight[k][b] = std::max(0.0, 1.0 - std::fabs(b * sr / N - std::sqrt(edge[k] * edge[k + 1])) / std::max(200.0, (edge[k + 1] - edge[k]) / 1.2));
-    std::vector<std::complex<double>> z(N);
-    for (const auto &c : x)
-        for (long t = 0; t < T; ++t) {
+    for (const auto &c : x) parallelFor(std::size_t(T), 256, [&](std::size_t from, std::size_t to) {
+        std::vector<std::complex<double>> z(N);
+        for (long t = long(from); t < long(to); ++t) {
             for (int i = 0; i < N; ++i) z[std::size_t(i)] = at(c, t * HOP - N / 2 + i) * win[std::size_t(i)];
             fft(z);
             for (int k = 0; k < BANDS; ++k)
                 for (int b = 0; b < N / 2; ++b) B[std::size_t(t * BANDS + k)] += weight[k][b] * std::norm(z[std::size_t(b)]);
         }
+    });
     std::vector<double> mean(std::size_t(T), 0.0);
     for (long t = 0; t < T; ++t) for (int k = 0; k < BANDS; ++k) mean[std::size_t(t)] += B[std::size_t(t * BANDS + k)] / BANDS;
     const double ref = loudReference(mean);
@@ -138,7 +140,23 @@ std::vector<long> matchPath(const Features &X, const Features &D, const std::vec
         return j ? from[std::size_t(t)] : q - 1;
     };
     long low = 0;
+    auto windowStart = [&](long t) { return std::clamp(long(double(t) / double(nT) * double(nD)) - W / 2, 0L, nD - W); };
+    constexpr long BATCH = 64;                         // distances are computed ahead, on all cores
+    std::vector<float> distance(std::size_t(BATCH) * std::size_t(W));
     for (long t = 0; t < nT; ++t) {
+        if (t % BATCH == 0) parallelFor(std::size_t(std::min(BATCH, nT - t)), 1, [&](std::size_t from, std::size_t to) {
+            for (std::size_t r = from; r < to; ++r) {
+                const std::size_t u = std::size_t(t) + r;
+                const float *a = &X.v[u * DIM];
+                const long first = windowStart(long(u));
+                for (long k = 0; k < W; ++k) {
+                    const float *b = &D.v[std::size_t(first + k) * DIM];
+                    float dot = 0;
+                    for (int i = 0; i < DIM; ++i) dot += a[i] * b[i];
+                    distance[r * std::size_t(W) + std::size_t(k)] = X.norm[u] + D.norm[std::size_t(first + k)] - 2 * dot;
+                }
+            }
+        });
         if (progress && t % 256 == 0) progress(double(t) / double(nT));
         if (t >= LAG && t % STEP == 0) {
             long q = low;
@@ -147,23 +165,20 @@ std::vector<long> matchPath(const Features &X, const Features &D, const std::vec
                 if (u <= t - LAG) for (long i = std::max(0L, q - 1); i <= std::min(nD - 1, q + 1); ++i) heard[std::size_t(i)] = std::max(heard[std::size_t(i)], u);
         }
         const long prevLow = low;
-        low = std::clamp(long(double(t) / double(nT) * double(nD)) - W / 2, 0L, nD - W);
+        low = windowStart(t);
         lowOf[std::size_t(t)] = low;
         long m = prevLow;
         if (t) for (long q = prevLow; q < prevLow + W; ++q) if (cost[std::size_t(q)] < cost[std::size_t(m)]) m = q;
         from[std::size_t(t)] = m;
         const double jump = t ? cost[std::size_t(m)] + JUMP * (1.0 - 0.7 * X.rise[std::size_t(t)]) : 0.0;
-        const float *a = &X.v[std::size_t(t) * DIM];
+        const float *away = &distance[std::size_t(t % BATCH) * std::size_t(W)];
         std::uint8_t *bits = &jumped[std::size_t(t) * std::size_t((W + 7) / 8)];
         double lowest = INF;
         for (long q = low; q < low + W; ++q) {
-            const float *b = &D.v[std::size_t(q) * DIM];
-            float dot = 0;
-            for (int i = 0; i < DIM; ++i) dot += a[i] * b[i];
             const double keep = t && q > prevLow && q - 1 < prevLow + W ? cost[std::size_t(q - 1)] : INF;
             const bool j = !(keep <= jump);
             if (j) bits[(q - low) / 8] = std::uint8_t(bits[(q - low) / 8] | (1u << ((q - low) % 8)));
-            next[std::size_t(q)] = (j ? jump : keep) + double(X.norm[std::size_t(t)] + D.norm[std::size_t(q)] - 2 * dot)
+            next[std::size_t(q)] = (j ? jump : keep) + double(away[q - low])
                 + REUSE * (1.0 - tonal[std::size_t(q)]) * std::max(0.0, 1.0 - double(t - heard[std::size_t(q)]) / memory);
             lowest = std::min(lowest, next[std::size_t(q)]);
         }
@@ -277,13 +292,20 @@ Channels graftOctave(const Channels &x, const Donor &D, double top, double sr, d
     }
     // Fine envelope (2 ms): halfway between the piece's own and that of the sound underneath.
     const auto pr = power(ref), po = power(out);
-    const auto r1 = smooth(pr, 96), r2 = smooth(pr, 1024), o1 = smooth(po, 96), o2 = smooth(po, 1024);
-    for (long i = 0; i < n; ++i) {
-        const std::size_t k = std::size_t(i);
+    std::vector<double> r1, r2, o1, o2;
+    parallelFor(4, 1, [&](std::size_t from, std::size_t to) {
+        for (std::size_t j = from; j < to; ++j) {
+            if (j == 0) r1 = smooth(pr, 96);
+            if (j == 1) r2 = smooth(pr, 1024);
+            if (j == 2) o1 = smooth(po, 96);
+            if (j == 3) o2 = smooth(po, 1024);
+        }
+    });
+    parallelFor(std::size_t(n), 1 << 14, [&](std::size_t from, std::size_t to) { for (std::size_t k = from; k < to; ++k) {
         const double want = (r1[k] + 1e-14) / (r2[k] + 1e-13), have = (o1[k] + 1e-14) / (o2[k] + 1e-13);
         const double g = std::clamp(std::pow(want / have, 0.25), 0.1, 3.0);
         for (std::size_t c = 0; c < ch; ++c) out[c][k] *= g;
-    }
+    } });
     applyCurve(out, sr, [&](double f) { return NATURAL * std::log2(std::max(f, 0.375 * top) / (0.375 * top)); });
     return out;
 }

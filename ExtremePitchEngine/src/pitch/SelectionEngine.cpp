@@ -20,8 +20,8 @@
 #include <cstdio>
 #include <limits>
 #include <numbers>
-#include <thread>
 #include "core/Fft.h"
+#include "core/Parallel.h"
 #include "pitch/Engines.h"
 
 namespace epe {
@@ -74,11 +74,10 @@ Features analyse(const AudioBuffer &v, double topHz, const ProgressFn &progress)
     std::vector<double> win(FFT);
     for (int i = 0; i < FFT; ++i) win[std::size_t(i)] = 0.5 - 0.5 * std::cos(2 * PI * (i + 0.5) / FFT);
     std::vector<double> lin(F.bands.size(), 0.0), lev(F.level.size(), 0.0);
-    std::vector<std::complex<double>> z(FFT);
-    double done = 0;
-    for (const auto &x : v.channels)
-        for (int f = 0; f < F.frames; ++f) {
-            if (progress && f % 256 == 0) progress((done += 256) / double(F.frames) / double(v.numChannels()));
+    std::atomic<int> done{0};
+    for (const auto &x : v.channels) parallelFor(std::size_t(F.frames), 128, [&](std::size_t from, std::size_t to) {
+        std::vector<std::complex<double>> z(FFT);
+        for (int f = int(from); f < int(to); ++f) {
             const long s = long(f) * HOP - FFT / 2;
             for (int i = 0; i < FFT; ++i) {
                 const long p = s + i;
@@ -93,6 +92,8 @@ Features analyse(const AudioBuffer &v, double topHz, const ProgressFn &progress)
                 lev[std::size_t(f)] += e * k * binHz / 1000.0;
             }
         }
+        if (progress) progress(double(done += int(to - from)) / double(F.frames) / double(v.numChannels()));
+    });
     const double floorB = 1e-7 * *std::max_element(lin.begin(), lin.end()) + 1e-30;
     const double floorL = 1e-7 * *std::max_element(lev.begin(), lev.end()) + 1e-30;
     for (std::size_t i = 0; i < lin.size(); ++i) F.bands[i] = float(10 * std::log10(lin[i] + floorB));
@@ -107,7 +108,7 @@ Features analyse(const AudioBuffer &v, double topHz, const ProgressFn &progress)
     // Regular pulses (a low tone heard cycle by cycle after the pitch-down) are not attacks either:
     // `pulse` goes to 1 where the rises repeat periodically, 30 to 300 ms apart.
     std::vector<double> pulse(F.onset.size(), 0.0);
-    for (int f = 0; f < F.frames; ++f) {
+    parallelFor(std::size_t(F.frames), 64, [&](std::size_t from, std::size_t to) { for (int f = int(from); f < int(to); ++f) {
         const int a = std::max(0, f - 50), b = std::min(F.frames, f + 51);
         if (b - a < 64) continue;
         double mean = 0, e = 1e-9, best = 0;
@@ -119,7 +120,7 @@ Features analyse(const AudioBuffer &v, double topHz, const ProgressFn &progress)
             best = std::max(best, c / (b - a - lag) / e);
         }
         pulse[std::size_t(f)] = std::clamp((best - 0.5) / 0.25, 0.0, 1.0);
-    }
+    } });
     std::vector<double> sum(F.onset.size() + 1, 0.0);
     for (std::size_t f = 0; f < F.onset.size(); ++f) sum[f + 1] = sum[f] + F.onset[f];
     for (int f = 0; f < F.frames; ++f) {
@@ -188,7 +189,7 @@ std::vector<Segment> planPath(const Features &F, long outFrames, double speed /*
         std::partial_sort(best.begin(), best.begin() + long(keep), best.end(),
                           [&](int x, int y) { return cost[std::size_t(x)] < cost[std::size_t(y)]; });
         best.resize(keep);
-        for (int s = 0; s < S; ++s) {
+        parallelFor(std::size_t(S), 32, [&](std::size_t first, std::size_t last) { for (int s = int(first); s < int(last); ++s) {
             const int j = B - s;
             if (j < 0 || j >= F.frames) continue;
             double c = INF; int from = -1; bool cont = false;
@@ -216,7 +217,7 @@ std::vector<Segment> planPath(const Features &F, long outFrames, double speed /*
             }
             next[std::size_t(s)] = c; bk[std::size_t(s)] = from;
             nextRun[std::size_t(s)] = cont ? run[std::size_t(from)] + 1 : 1;
-        }
+        } });
         cost.swap(next); run.swap(nextRun);
         if (*std::min_element(cost.begin(), cost.end()) == INF) { outFrames = n; break; }
     }
@@ -325,7 +326,7 @@ void renderBand(const Channels &x, const std::vector<Segment> &seg, const Joins 
 }
 
 // Splits into `count` bands that sum back exactly to the input (raised-cosine crossovers on a log
-// frequency axis, zero phase), and hands each band over with its index, on several threads.
+// frequency axis, zero phase), and hands each band over with its index.
 template <class F>
 void forEachBand(const AudioBuffer &v, int count, double lowHz, double highHz, const ProgressFn &progress, F &&use) {
     std::size_t n = 1;
@@ -344,31 +345,39 @@ void forEachBand(const AudioBuffer &v, int count, double lowHz, double highHz, c
         const double u = std::clamp((std::log2(std::max(f, 1e-9) / lowHz) / octave - (edge - 1)) / 0.6 + 0.5, 0.0, 1.0);
         return 0.5 - 0.5 * std::cos(PI * u);
     };
-    std::atomic<int> todo{0}, halves{0};
+    std::atomic<int> halves{0};
     auto half = [&] { const int h = ++halves; if (progress) progress(0.5 * h / count); };
-    auto work = [&] { for (int b; (b = todo++) < count;) {
+    auto work = [&](int b) {
         std::vector<std::vector<double>> band(ch, std::vector<double>(v.numFrames()));
+        std::vector<std::complex<double>> z;
         for (std::size_t p = 0; p < spec.size(); ++p) {
-            std::vector<std::complex<double>> z(n);
-            for (std::size_t k = 0; k < n; ++k) {
-                const double f = double(std::min(k, n - k)) * v.sampleRate / double(n);
-                const double g = step(f, b) - step(f, b + 1);
-                if (g > 0) z[k] = std::conj(spec[p][k]) * g;    // inverse transform through conjugation
-            }
+            z.assign(n, 0.0);
+            parallelFor(n, 1 << 14, [&](std::size_t from, std::size_t to) {
+                for (std::size_t k = from; k < to; ++k) {
+                    const double f = double(std::min(k, n - k)) * v.sampleRate / double(n);
+                    const double g = step(f, b) - step(f, b + 1);
+                    if (g > 0) z[k] = std::conj(spec[p][k]) * g;    // inverse transform through conjugation
+                }
+            });
             fft(z);
-            for (std::size_t i = 0; i < v.numFrames(); ++i) {
-                band[2 * p][i] = z[i].real() / double(n);
-                if (2 * p + 1 < ch) band[2 * p + 1][i] = -z[i].imag() / double(n);
-            }
+            parallelFor(v.numFrames(), 1 << 15, [&](std::size_t from, std::size_t to) {
+                for (std::size_t i = from; i < to; ++i) {
+                    band[2 * p][i] = z[i].real() / double(n);
+                    if (2 * p + 1 < ch) band[2 * p + 1][i] = -z[i].imag() / double(n);
+                }
+            });
         }
+        std::vector<std::complex<double>>().swap(z);
         half();
         use(b, band, b ? lowHz * std::exp2(octave * (b - 1)) : lowHz / 2);
         half();
-    } };
-    std::vector<std::thread> pool;
-    for (unsigned t = 1; t < std::clamp(std::thread::hardware_concurrency(), 1u, 4u); ++t) pool.emplace_back(work);
-    work();
-    for (auto &t : pool) t.join();
+    };
+    // Several bands at once when they fit in memory; otherwise one after the other, each on all cores.
+    const double each = 16.0 * double(n) + 8.0 * double(ch * v.numFrames());
+    if (each * std::min<double>(count, parallelWorkers()) < 1.5e9)
+        parallelFor(std::size_t(count), 1, [&](std::size_t from, std::size_t to) { for (std::size_t b = from; b < to; ++b) work(int(b)); });
+    else
+        for (int b = 0; b < count; ++b) work(b);
 }
 
 // The three strategies are usually compared on the same sound: keep the last varispeed render.

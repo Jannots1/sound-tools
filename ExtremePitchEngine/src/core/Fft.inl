@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include "core/Parallel.h"
 
 namespace epe {
 
@@ -11,18 +12,27 @@ void filterSpectrum(std::vector<std::vector<double>> &x, double sampleRate, Gain
     std::size_t n = 1;
     while (n < len + std::min<std::size_t>(len / 2 + 2048, 48000)) n <<= 1;
     std::vector<double> g(n / 2 + 1);
-    for (std::size_t k = 0; k <= n / 2; ++k) g[k] = gain(double(k) * sampleRate / double(n)) / double(n);
+    constexpr std::size_t GRAIN = 1 << 15;
+    parallelFor(n / 2 + 1, GRAIN / 8, [&](std::size_t a, std::size_t b) {
+        for (std::size_t k = a; k < b; ++k) g[k] = gain(double(k) * sampleRate / double(n)) / double(n);
+    });
     std::vector<std::complex<double>> z(n);
     for (std::size_t c = 0; c < x.size(); c += 2) {
         const bool two = c + 1 < x.size();
-        for (std::size_t i = 0; i < n; ++i) z[i] = i < len ? std::complex<double>(x[c][i], two ? x[c + 1][i] : 0.0) : 0.0;
+        parallelFor(n, GRAIN, [&](std::size_t a, std::size_t b) {
+            for (std::size_t i = a; i < b; ++i) z[i] = i < len ? std::complex<double>(x[c][i], two ? x[c + 1][i] : 0.0) : 0.0;
+        });
         fft(z);
-        for (std::size_t k = 0; k < n; ++k) z[k] = std::conj(z[k]) * g[std::min(k, n - k)];   // inverse through conjugation
+        parallelFor(n, GRAIN, [&](std::size_t a, std::size_t b) {
+            for (std::size_t k = a; k < b; ++k) z[k] = std::conj(z[k]) * g[std::min(k, n - k)];   // inverse through conjugation
+        });
         fft(z);
-        for (std::size_t i = 0; i < len; ++i) {
-            x[c][i] = z[i].real();
-            if (two) x[c + 1][i] = -z[i].imag();
-        }
+        parallelFor(len, GRAIN, [&](std::size_t a, std::size_t b) {
+            for (std::size_t i = a; i < b; ++i) {
+                x[c][i] = z[i].real();
+                if (two) x[c + 1][i] = -z[i].imag();
+            }
+        });
     }
 }
 

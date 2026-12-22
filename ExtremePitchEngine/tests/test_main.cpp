@@ -21,6 +21,9 @@
 #include "pitch/Resampler.h"
 #include "reconstruction/SpectralReconstruction.h"
 #include "core/Fft.h"
+#include "core/Parallel.h"
+#include <atomic>
+#include <stdexcept>
 
 using namespace epe;
 namespace fs = std::filesystem;
@@ -318,6 +321,32 @@ int main(int argc, char **argv) {
         PitchSettings s; s.semitones = -48;
         const auto r = reconstructHighs(createEngine("sel-transient")->process(in, s), in, -48);
         for (double v : r.highs.channels[0]) if (!std::isfinite(v)) { CHECK(false, "non-finite sample"); break; }
+    });
+
+    test("parallel loops and transform", [&] {
+        for (std::size_t n : {0u, 1u, 7u, 100000u}) {
+            std::vector<int> hits(n, 0);
+            parallelFor(n, 3, [&](std::size_t a, std::size_t b) { parallelFor(b - a, 1, [&](std::size_t c, std::size_t d) { for (std::size_t i = c; i < d; ++i) ++hits[a + i]; }); });
+            CHECK(std::all_of(hits.begin(), hits.end(), [](int h) { return h == 1; }), "each index exactly once, n = " << n);
+        }
+        bool caught = false;
+        try { parallelFor(1000, 1, [](std::size_t a, std::size_t) { if (a > 400) throw std::runtime_error("x"); }); } catch (const std::runtime_error &) { caught = true; }
+        CHECK(caught, "exception lost");
+        std::atomic<int> after{0};
+        parallelFor(1000, 1, [&](std::size_t a, std::size_t b) { after += int(b - a); });
+        CHECK(after == 1000, "pool unusable after an exception");
+        for (int bits : {0, 3, 9, 14, 15, 18}) {                 // a single tone lands in one bin, and forward twice = reversed input
+            const std::size_t n = std::size_t(1) << bits, bin = n / 3;
+            std::vector<std::complex<double>> z(n);
+            for (std::size_t i = 0; i < n; ++i) z[i] = std::polar(1.0, 2 * std::numbers::pi * double((bin * i) % n) / double(n)) + double(i % 5);
+            const auto x = z;
+            fft(z);
+            if (n > 100) CHECK(std::abs(z[bin]) > 0.9 * double(n), "tone missing, n = " << n);
+            fft(z);
+            double worst = 0;
+            for (std::size_t i = 0; i < n; ++i) worst = std::max(worst, std::abs(z[i] / double(n) - x[(n - i) % n]));
+            CHECK(worst < 1e-11, "n = " << n << ", error " << worst);
+        }
     });
 
     test("progress: advances steadily to the end and leaves the sound alone", [&] {

@@ -1,7 +1,6 @@
 // Varispeed: the "tape" pitch-down. Pitch and duration change together (x ratio), with no
 // spectral processing at all: the reference against which pitch shifters are judged.
 #include <cmath>
-#include <thread>
 #include "pitch/IPitchEngine.h"
 #include "pitch/Resampler.h"
 #include "pitch/Engines.h"
@@ -23,10 +22,12 @@ public:
         const double ratio = 1.0 / pitchRatio(s.semitones);   // duration factor, > 1 when going down
         const auto outFrames = static_cast<std::size_t>(std::llround(double(in.numFrames()) * ratio));
         AudioBuffer out(in.numChannels(), outFrames, in.sampleRate);
-        std::vector<std::thread> threads;
-        for (std::size_t c = 0; c < in.numChannels(); ++c)
-            threads.emplace_back([&, c] { out.channels[c] = resample(in.channels[c], 1.0 / ratio, outFrames, {}, c == 0 ? s.progress : ProgressFn{}); });
-        for (auto &t : threads) t.join();
+        const std::size_t channels = in.numChannels();
+        for (std::size_t c = 0; c < channels; ++c) {
+            ProgressFn part;
+            if (s.progress) part = [&, c](double f) { s.progress((double(c) + f) / double(channels)); };
+            out.channels[c] = resample(in.channels[c], 1.0 / ratio, outFrames, {}, part);
+        }
         return out;
     }
 };

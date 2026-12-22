@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ExtremePitchEngine VERSION 0.2.0 LANGUAGES CXX)
+project(ExtremePitchEngine VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -44,6 +44,7 @@ FetchContent_MakeAvailable(dr_libs signalsmith-linear signalsmith-stretch)
 add_library(epe_core STATIC
     src/core/AudioFile.cpp
     src/core/Fft.cpp
+    src/core/Parallel.cpp
     src/analysis/Loudness.cpp
     src/analysis/Onset.cpp
     src/pitch/Resampler.cpp

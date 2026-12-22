@@ -4,6 +4,7 @@
 #include <cmath>
 #include <mutex>
 #include <numbers>
+#include "core/Parallel.h"
 
 namespace epe {
 
@@ -19,21 +20,42 @@ void fft(std::vector<std::complex<double>> &a) {   // in-place radix-2
             tables[t].resize(len / 2);
             for (std::size_t k = 0; k < len / 2; ++k) tables[t][k] = std::polar(1.0, -2 * std::numbers::pi * double(k) / double(len));
         });
-    for (std::size_t i = 1, j = 0; i < n; ++i) {
-        std::size_t bit = n >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) std::swap(a[i], a[j]);
-    }
-    int stage = 1;
-    for (std::size_t len = 2; len <= n; len <<= 1, ++stage) {
-        const std::complex<double> *tw = tables[stage].data();
-        for (std::size_t i = 0; i < n; i += len) {
-            for (std::size_t k = 0; k < len / 2; ++k) {
-                const auto u = a[i + k], v = a[i + k + len / 2] * tw[k];
-                a[i + k] = u + v; a[i + k + len / 2] = u - v;
-            }
+    // Swap each index with its mirror image in binary.
+    parallelFor(n, std::size_t(1) << 16, [&](std::size_t from, std::size_t to) {
+        std::size_t j = 0;
+        for (std::size_t bit = 1, r = n >> 1; bit < n; bit <<= 1, r >>= 1) if (from & bit) j |= r;
+        for (std::size_t i = from; i < to; ++i) {
+            if (i < j) std::swap(a[i], a[j]);
+            std::size_t bit = n >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
         }
+    });
+    auto butterflies = [&](std::size_t start, std::size_t half, const std::complex<double> *tw, std::size_t from, std::size_t to) {
+        for (std::size_t k = from; k < to; ++k) {
+            const auto u = a[start + k], v = a[start + k + half] * tw[k];
+            a[start + k] = u + v; a[start + k + half] = u - v;
+        }
+    };
+    // Same operations as the textbook loop, in an order that suits the processor cache: the first
+    // stages block by block, then the long ones, each spread over the cores.
+    const int inner = std::min(stages, 14);
+    const std::size_t block = std::size_t(1) << inner;
+    parallelFor(n / block, 4, [&](std::size_t from, std::size_t to) {
+        for (std::size_t b = from; b < to; ++b)
+            for (int t = 1; t <= inner; ++t) {
+                const std::size_t half = std::size_t(1) << (t - 1);
+                for (std::size_t i = b * block; i < (b + 1) * block; i += 2 * half) butterflies(i, half, tables[t].data(), 0, half);
+            }
+    });
+    for (int t = inner + 1; t <= stages; ++t) {
+        const std::size_t half = std::size_t(1) << (t - 1), slice = std::size_t(1) << 13;      // slices of a half
+        parallelFor(n / 2 / slice, 4, [&](std::size_t from, std::size_t to) {
+            for (std::size_t q = from; q < to; ++q) {
+                const std::size_t p = q * slice, group = p / half, k = p % half;
+                butterflies(group * 2 * half, half, tables[t].data(), k, k + slice);
+            }
+        });
     }
 }
 

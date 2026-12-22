@@ -1,5 +1,7 @@
 #include "pitch/Resampler.h"
 
+#include <atomic>
+#include "core/Parallel.h"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -32,13 +34,15 @@ std::vector<double> resample(const std::vector<double> &x, double step, std::siz
     const std::size_t tableSize = static_cast<std::size_t>(std::ceil(halfLength * res)) + 2;
     std::vector<double> table(tableSize);
     const double i0b = besselI0(q.beta);
-    for (std::size_t i = 0; i < tableSize; ++i) {
+    parallelFor(tableSize, 4096, [&](std::size_t from, std::size_t to) {
+    for (std::size_t i = from; i < to; ++i) {
         const double u = double(i) / res;
         const double v = u / halfLength;
         const double w = v < 1.0 ? besselI0(q.beta * std::sqrt(1.0 - v * v)) / i0b : 0.0;
         const double s = u == 0.0 ? 1.0 : std::sin(2.0 * pi * fc * u) / (2.0 * pi * fc * u);
         table[i] = 2.0 * fc * s * w;   // unit gain at DC
     }
+    });
     auto kernel = [&](double u) {
         u = std::fabs(u) * res;
         const std::size_t i = static_cast<std::size_t>(u);
@@ -54,11 +58,15 @@ std::vector<double> resample(const std::vector<double> &x, double step, std::siz
     const bool whole = inv >= 1 && inv <= 64 && inv * step == 1.0;
     const std::size_t phases = whole ? static_cast<std::size_t>(inv) : 0, width = static_cast<std::size_t>(2 * reach + 2);
     std::vector<double> bank(phases * width);
-    for (std::size_t p = 0; p < phases; ++p)
-        for (std::size_t i = 0; i < width; ++i)
-            bank[p * width + i] = kernel(double(p) * step - (double(i) - double(reach)));
-    for (std::size_t m = 0; m < outLength; ++m) {
-        if (progress && (m & 0x7fff) == 0) progress(double(m) / double(outLength));
+    parallelFor(phases, 1, [&](std::size_t from, std::size_t to) {
+        for (std::size_t p = from; p < to; ++p)
+            for (std::size_t i = 0; i < width; ++i)
+                bank[p * width + i] = kernel(double(p) * step - (double(i) - double(reach)));
+    });
+    std::atomic<std::size_t> done{0};
+    parallelFor(outLength, 4096, [&](std::size_t from, std::size_t to) {
+    for (std::size_t m = from; m < to; ++m) {
+        if (progress && (m & 0x3fff) == 0x3fff) progress(double(done += 0x4000) / double(outLength));
         const double t = double(m) * step;
         const long long centre = static_cast<long long>(std::floor(t));
         const long long k0 = std::max(0LL, centre - reach);
@@ -73,6 +81,7 @@ std::vector<double> resample(const std::vector<double> &x, double step, std::siz
         }
         y[m] = acc;
     }
+    });
     return y;
 }
 

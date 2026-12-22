@@ -16,3 +16,5 @@ Extreme Pitch Engine - how to use
    Your original file is never changed, and an existing result is never overwritten.
 
 Start with short sounds: a few seconds of sound take about 10 seconds, 30 seconds of sound take one to several minutes.
+
+New version: double-click Update.bat. It downloads the latest version into this folder.

@@ -6,7 +6,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # to publish the download below
+
+concurrency:
+  group: epe-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -30,7 +34,7 @@ jobs:
         shell: bash
         run: |
           mkdir package
-          cp build/Release/epe.exe ExtremePitchEngine/HOW_TO_USE.txt ExtremePitchEngine/README.md ExtremePitchEngine/THIRD_PARTY.md package/
+          cp build/Release/epe.exe ExtremePitchEngine/Update.bat ExtremePitchEngine/HOW_TO_USE.txt ExtremePitchEngine/README.md ExtremePitchEngine/THIRD_PARTY.md package/
           cp build/_deps/signalsmith-stretch-src/LICENSE.txt package/LICENSE-SignalsmithStretch.txt
           cp build/_deps/signalsmith-linear-src/LICENSE.txt package/LICENSE-SignalsmithLinear.txt
           cp build/_deps/dr_libs-src/LICENSE package/LICENSE-dr_libs.txt
@@ -38,3 +42,26 @@ jobs:
         with:
           name: epe-windows-x64
           path: package
+      # Always the same address:
+      # https://github.com/Jannots1/sound-tools/releases/download/epe-latest/ExtremePitchEngine_Windows.zip
+      - name: Publish the download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir zip && mv package zip/ExtremePitchEngine
+          (cd zip && 7z a -tzip ../ExtremePitchEngine_Windows.zip ExtremePitchEngine)
+          gh release view epe-latest > /dev/null 2>&1 || gh release create epe-latest --prerelease --latest=false \
+            --target "$GITHUB_SHA" --title "Extreme Pitch Engine - latest build" --notes "Replaced by every new version that passes the tests."
+          gh release upload epe-latest ExtremePitchEngine_Windows.zip --clobber
+          gh release edit epe-latest --notes "Version $(zip/ExtremePitchEngine/epe.exe --version | tr -d '\r'), commit ${GITHUB_SHA:0:7}. Replaced by every new version that passes the tests."
+      - name: Try Update.bat
+        shell: cmd
+        run: |
+          mkdir "user folder"
+          copy ExtremePitchEngine\Update.bat "user folder"
+          echo old> "user folder\epe.exe"
+          cd "user folder"
+          call Update.bat < nul
+          epe.exe --version || exit /b 1
+          dir

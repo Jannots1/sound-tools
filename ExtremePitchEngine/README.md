@@ -9,7 +9,10 @@ intact pieces of the varispeed and leave the rest out. `--highs` rebuilds the em
 ## Easiest way to use it (Windows)
 
 Drag one or more WAV files onto `epe.exe`, answer four questions (Enter accepts the default), and the result is written
-next to each file. See `HOW_TO_USE.txt`. Files above 48 kHz are converted to 48 kHz first; their content above 24 kHz is
+next to each file. See `HOW_TO_USE.txt`.
+Latest version, always at the same address:
+[ExtremePitchEngine_Windows.zip](https://github.com/Jannots1/sound-tools/releases/download/epe-latest/ExtremePitchEngine_Windows.zip).
+After that, double-click `Update.bat` in the folder. Files above 48 kHz are converted to 48 kHz first; their content above 24 kHz is
 not used.
 
 ## Engines

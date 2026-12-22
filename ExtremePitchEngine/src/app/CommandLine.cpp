@@ -21,9 +21,12 @@ const char *USAGE = R"(Extreme Pitch Engine - offline extreme pitch-down (phase 
 Usage:
   epe engines
       List the pitch engines built into this executable.
-  epe process <input.wav> <output.wav> --engine <id> --semitones <st> [--seed <n>]
+  epe process <input.wav> <output.wav> --engine <id> --semitones <st>
+              [--duration <factor>] [--seed <n>]
       Pitch one file down. Output: 32-bit float WAV, same sample rate as the input.
-  epe bench <corpus_dir> <out_dir> [--semitones -24,-36,-48] [--engines id,id,...] [--no-level-match]
+      --duration: output / input duration, 1 (default) up to the varispeed factor (4 / 8 / 16).
+  epe bench <corpus_dir> <out_dir> [--semitones -24,-36,-48] [--engines id,id,...]
+              [--durations 1,2,4] [--no-level-match]
       Render every WAV of the corpus (sub-folders = categories) with every engine and pitch.
       Writes level-matched 48 kHz float WAV files, results.csv and info.txt.
   epe gen-signals <dir>
@@ -86,6 +89,8 @@ int cmdProcess(const Args &a) {
     if (!engine) { std::cerr << "unknown engine: " << a.get("engine") << " (see: epe engines)\n"; return 2; }
     PitchSettings s;
     s.semitones = checkedSemitones(toNumber(a.get("semitones"), "semitones"));
+    s.durationFactor = toNumber(a.get("duration", "1"), "duration");
+    if (s.durationFactor < 1 || s.durationFactor > 1 / pitchRatio(s.semitones) + 1e-9) throw std::invalid_argument("duration must be between 1 and the varispeed factor");
     s.seed = static_cast<unsigned long>(toNumber(a.get("seed", "1"), "seed"));
     AudioBuffer in = readWav(toPath(a.positional[0]));
     if (std::fabs(in.sampleRate - 48000.0) > 0.5)
@@ -96,6 +101,7 @@ int cmdProcess(const Args &a) {
     writeWavFloat32(toPath(a.positional[1]), out);
     std::cout << engine->id() << ": " << in.durationSeconds() << " s -> " << out.durationSeconds() << " s in "
               << sec << " s, peak " << peakDbfs(out) << " dBFS\n";
+    if (!engine->report().empty()) std::cout << engine->report() << "\n";
     if (peakDbfs(out) > 0) std::cout << "warning: output peaks above 0 dBFS (float file: not clipped, lower the level before use)\n";
     return 0;
 }
@@ -107,6 +113,10 @@ int cmdBench(const Args &a) {
     if (a.has("semitones")) {
         o.semitones.clear();
         for (auto &s : splitList(a.get("semitones"))) o.semitones.push_back(checkedSemitones(toNumber(s, "semitones")));
+    }
+    if (a.has("durations")) {
+        o.durations.clear();
+        for (auto &s : splitList(a.get("durations"))) o.durations.push_back(toNumber(s, "duration"));
     }
     if (a.has("engines")) o.engines = splitList(a.get("engines"));
     o.levelMatch = !a.has("no-level-match");

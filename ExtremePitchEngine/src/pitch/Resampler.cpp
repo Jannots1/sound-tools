@@ -48,13 +48,28 @@ std::vector<double> resample(const std::vector<double> &x, double step, std::siz
     };
     const long long n = static_cast<long long>(x.size());
     const long long reach = static_cast<long long>(std::ceil(halfLength));
+    // Whole-number slow-down (exactly -12, -24, -36, -48 st): only 1/step different phases exist, so
+    // their kernels are computed once. Same coefficients and same order: the output is bit-identical.
+    const double inv = std::round(1.0 / step);
+    const bool whole = inv >= 1 && inv <= 64 && inv * step == 1.0;
+    const std::size_t phases = whole ? static_cast<std::size_t>(inv) : 0, width = static_cast<std::size_t>(2 * reach + 2);
+    std::vector<double> bank(phases * width);
+    for (std::size_t p = 0; p < phases; ++p)
+        for (std::size_t i = 0; i < width; ++i)
+            bank[p * width + i] = kernel(double(p) * step - (double(i) - double(reach)));
     for (std::size_t m = 0; m < outLength; ++m) {
         const double t = double(m) * step;
         const long long centre = static_cast<long long>(std::floor(t));
         const long long k0 = std::max(0LL, centre - reach);
         const long long k1 = std::min(n - 1, centre + reach + 1);
         double acc = 0.0;
-        for (long long k = k0; k <= k1; ++k) acc += x[static_cast<std::size_t>(k)] * kernel(t - double(k));
+        if (whole) {
+            const double *h = &bank[(m % phases) * width];
+            const long long first = centre - reach;
+            for (long long k = k0; k <= k1; ++k) acc += x[static_cast<std::size_t>(k)] * h[k - first];
+        } else {
+            for (long long k = k0; k <= k1; ++k) acc += x[static_cast<std::size_t>(k)] * kernel(t - double(k));
+        }
         y[m] = acc;
     }
     return y;

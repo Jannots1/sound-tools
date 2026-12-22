@@ -1,6 +1,7 @@
 // Signalsmith Stretch (MIT). Duration preserved; the whole buffer is processed with
 // exact(), which removes the latency so that output time matches input time.
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include "pitch/Engines.h"
 #include "signalsmith-stretch/signalsmith-stretch.h"
@@ -36,11 +37,12 @@ public:
         const std::size_t minLen = static_cast<std::size_t>(stretch.blockSamples() + stretch.intervalSamples()) * 2;
         AudioBuffer src = in;
         if (n < minLen) src.resizeFrames(minLen);
-        AudioBuffer out(in.numChannels(), src.numFrames(), in.sampleRate);
+        const auto outLen = static_cast<int>(std::lround(double(src.numFrames()) * s.durationFactor));
+        AudioBuffer out(in.numChannels(), static_cast<std::size_t>(outLen), in.sampleRate);
         const int len = static_cast<int>(src.numFrames());
-        if (!stretch.exact(src.channels, len, out.channels, len))
+        if (!stretch.exact(src.channels, len, out.channels, outLen))
             throw std::runtime_error("Signalsmith Stretch: input too short");
-        out.resizeFrames(n);
+        out.resizeFrames(static_cast<std::size_t>(std::lround(double(n) * s.durationFactor)));
         return out;
     }
 

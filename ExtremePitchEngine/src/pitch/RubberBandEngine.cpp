@@ -44,7 +44,7 @@ public:
                      | RubberBandStretcher::OptionDetectorCompound | RubberBandStretcher::OptionPhaseLaminar; break;
         }
         const std::size_t ch = in.numChannels(), n = in.numFrames();
-        RubberBandStretcher rb(static_cast<std::size_t>(std::lround(in.sampleRate)), ch, opt, 1.0,
+        RubberBandStretcher rb(static_cast<std::size_t>(std::lround(in.sampleRate)), ch, opt, s.durationFactor,
                                pitchRatio(s.semitones));
         rb.setExpectedInputDuration(n);
         const std::size_t block = 8192;
@@ -83,7 +83,7 @@ public:
             drain();
         }
         drain();
-        out.resizeFrames(n);   // offline mode returns the input length (up to rounding)
+        out.resizeFrames(static_cast<std::size_t>(std::lround(double(n) * s.durationFactor)));
         return out;
     }
 

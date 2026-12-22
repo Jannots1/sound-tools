@@ -7,6 +7,8 @@
 namespace epe {
 
 std::unique_ptr<IPitchEngine> makeVarispeedEngine();
+enum class Selection { Transient, Tonal, Texture };
+std::unique_ptr<IPitchEngine> makeSelectionEngine(Selection strategy);
 
 enum class SignalsmithPreset { Default, Dense };
 std::unique_ptr<IPitchEngine> makeSignalsmithEngine(SignalsmithPreset preset);

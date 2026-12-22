@@ -11,6 +11,7 @@ struct BenchmarkOptions {
     std::filesystem::path corpus;          // folder of WAV files; sub-folders = categories
     std::filesystem::path out;
     std::vector<double> semitones{-24.0, -36.0, -48.0};
+    std::vector<double> durations{1.0};    // duration factors (varispeed is rendered once per pitch)
     std::vector<std::string> engines;      // empty = all
     bool levelMatch = true;
     unsigned long seed = 1;

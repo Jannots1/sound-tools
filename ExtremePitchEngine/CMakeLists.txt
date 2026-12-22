@@ -72,6 +72,7 @@ add_library(epe_core STATIC
     src/analysis/Onset.cpp
     src/pitch/Resampler.cpp
     src/pitch/VarispeedEngine.cpp
+    src/pitch/SelectionEngine.cpp
     src/pitch/SignalsmithEngine.cpp
     src/pitch/PitchEngineFactory.cpp
     src/app/Benchmark.cpp

@@ -37,6 +37,8 @@ struct Render {
     std::string engine, library;
     bool preservesDuration = true;
     AudioBuffer audio;
+    double duration = 1;
+    std::string label, report;
     double seconds = 0, loudness = 0, peak = 0, onsetShiftMs = 0, corr = 1;
     std::size_t bad = 0;
 };
@@ -69,7 +71,7 @@ int runBenchmark(const BenchmarkOptions &opt, std::ostream &log) {
     std::ofstream csv(opt.out / "results.csv");
     csv << "category;file;semitones;engine;library;preserves_duration;input_s;output_s;process_s;"
            "x_realtime;peak_dbfs_raw;loudness_raw_lufs;match_gain_db;onset_shift_ms;stereo_corr_in;"
-           "stereo_corr_out;bad_samples;render\n";
+           "stereo_corr_out;bad_samples;report;render\n";
     {
         std::ofstream info(opt.out / "info.txt");
         info << "Extreme Pitch Engine " << EPE_VERSION << " benchmark\n";
@@ -98,20 +100,26 @@ int runBenchmark(const BenchmarkOptions &opt, std::ostream &log) {
 
         for (double st : opt.semitones) {
             std::vector<Render> renders;
-            for (const auto &id : ids) {
+            for (const auto &id : ids) for (std::size_t di = 0; di < opt.durations.size(); ++di) {
                 auto engine = createEngine(id);
+                const double dur = opt.durations[di];
+                if (engine->preservesDuration() ? dur >= 1.0 / pitchRatio(st) : di > 0) continue;
                 Render r;
-                r.engine = id; r.library = engine->library(); r.preservesDuration = engine->preservesDuration();
-                PitchSettings s; s.semitones = st; s.seed = opt.seed;
+                r.engine = id; r.duration = dur;
+                r.label = id;
+                if (engine->preservesDuration() && opt.durations.size() > 1) { std::ostringstream o; o << "-x" << dur; r.label += o.str(); }
+                r.library = engine->library(); r.preservesDuration = engine->preservesDuration();
+                PitchSettings s; s.semitones = st; s.durationFactor = dur; s.seed = opt.seed;
                 const auto t0 = std::chrono::steady_clock::now();
                 try { r.audio = engine->process(src, s); }
                 catch (const std::exception &e) { log << "   " << id << ": FAILED " << e.what() << "\n"; continue; }
                 r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                r.report = engine->report();
                 r.bad = badSamples(r.audio);
                 r.loudness = activeLoudness(r.audio);
                 r.peak = peakDbfs(r.audio);
                 r.corr = stereoCorrelation(r.audio);
-                const double expected = r.preservesDuration ? inOnset : inOnset / pitchRatio(st);
+                const double expected = r.preservesDuration ? inOnset * dur : inOnset / pitchRatio(st);
                 r.onsetShiftMs = 1000.0 * (firstOnsetSeconds(r.audio) - expected);
                 renders.push_back(std::move(r));
             }
@@ -123,22 +131,22 @@ int runBenchmark(const BenchmarkOptions &opt, std::ostream &log) {
             std::map<std::string, double> gain;
             double maxPeak = -300;
             for (auto &r : renders) {
-                gain[r.engine] = opt.levelMatch ? target - r.loudness : 0.0;
-                maxPeak = std::max(maxPeak, r.peak + gain[r.engine]);
+                gain[r.label] = opt.levelMatch ? target - r.loudness : 0.0;
+                maxPeak = std::max(maxPeak, r.peak + gain[r.label]);
             }
             const double common = std::min(0.0, -1.0 - maxPeak);
             for (auto &r : renders) {
-                const double g = gain[r.engine] + common;
+                const double g = gain[r.label] + common;
                 const double lin = std::pow(10.0, g / 20.0);
                 for (auto &c : r.audio.channels) for (double &v : c) v *= lin;
-                const fs::path outFile = dir / (stem + "__" + stLabel(st) + "__" + r.engine + ".wav");
+                const fs::path outFile = dir / (stem + "__" + stLabel(st) + "__" + r.label + ".wav");
                 writeWavFloat32(outFile, r.audio);
-                csv << category << ";" << u8(rel) << ";" << st << ";" << r.engine << ";" << r.library << ";"
+                csv << category << ";" << u8(rel) << ";" << st << ";" << r.label << ";" << r.library << ";"
                     << (r.preservesDuration ? "yes" : "no") << ";" << std::setprecision(3) << src.durationSeconds() << ";"
                     << r.audio.durationSeconds() << ";" << r.seconds << ";" << src.durationSeconds() / r.seconds << ";"
                     << std::setprecision(2) << r.peak << ";" << r.loudness << ";" << g << ";" << r.onsetShiftMs << ";"
-                    << inCorr << ";" << r.corr << ";" << r.bad << ";" << u8(fs::relative(outFile, opt.out)) << "\n";
-                log << "   " << std::setw(4) << st << " st  " << std::left << std::setw(12) << r.engine << std::right
+                    << inCorr << ";" << r.corr << ";" << r.bad << ";" << r.report << ";" << u8(fs::relative(outFile, opt.out)) << "\n";
+                log << "   " << std::setw(4) << st << " st  " << std::left << std::setw(14) << r.label << std::right
                     << std::setprecision(2) << std::setw(7) << r.seconds << " s   onset " << std::setw(7)
                     << r.onsetShiftMs << " ms   stereo corr " << std::setw(5) << r.corr
                     << (r.bad ? "   BAD SAMPLES: " + std::to_string(r.bad) : "") << "\n";

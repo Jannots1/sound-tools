@@ -123,6 +123,10 @@ int main() {
             const double shift = 1000 * (firstOnsetSeconds(out) - expected);
             std::cout << "  onset shift " << shift << " ms\n";
             CHECK(std::fabs(shift) < 250.0, "onset shift " << shift << " ms");
+            if (id.rfind("sel-", 0) == 0) {      // selection must never drop the main event
+                const double lost = peakDbfs(createEngine("varispeed")->process(in, s)) - peakDbfs(out);
+                CHECK(lost < 6.0, "main event lost: peak " << lost << " dB below the varispeed");
+            }
         });
         test("engine " + id + ": identical stereo channels stay identical (correlation > 0.999)", [&] {
             auto e = createEngine(id);
@@ -134,6 +138,38 @@ int main() {
             CHECK(c > 0.999, "correlation " << c);
         });
     }
+
+    for (const std::string id : {"sel-transient", "sel-tonal", "sel-texture"})
+        test("engine " + id + ": duration factor, varispeed at full duration, no clicks at the joins", [&] {
+            AudioBuffer in(2, 48000, 48000);                  // decaying noise bursts, channels differ
+            unsigned long long z = 11;
+            for (std::size_t i = 0; i < in.numFrames(); ++i)
+                for (auto &c : in.channels) {
+                    z = z * 6364136223846793005ull + 1442695040888963407ull;
+                    c[i] = 0.3 * (double((z >> 33) % 20001) / 10000.0 - 1.0) * std::exp(-double(i % 7000) / 900.0);
+                }
+            PitchSettings s; s.semitones = -36;
+            const AudioBuffer full = createEngine("varispeed")->process(in, s);
+            auto e = createEngine(id);
+            s.durationFactor = 8;
+            CHECK(e->process(in, s).channels == full.channels, "not the varispeed at full duration");
+            for (double d : {1.0, 2.5}) {
+                s.durationFactor = d;
+                AudioBuffer out = e->process(in, s);
+                CHECK(out.numFrames() == std::size_t(std::lround(48000 * d)), "length at x" << d);
+                // The varispeed holds nothing above 3 kHz: whatever is there comes from the joins.
+                std::vector<double> x = out.channels[0];
+                for (std::size_t pass = 0; pass < 2; ++pass) {
+                    auto low = resample(resample(x, 6.0, x.size() / 6), 1.0 / 6.0, x.size());   // below 4 kHz
+                    for (std::size_t i = 0; i < x.size(); ++i) x[i] -= low[i];
+                }
+                double hi = 0, all = 0;
+                for (std::size_t i = 6000; i + 6000 < x.size(); ++i) { hi += x[i] * x[i]; all += std::pow(out.channels[0][i], 2); }
+                const double db = 10 * std::log10(hi / all + 1e-30);
+                std::cout << "  x" << d << ": " << e->report() << "; join noise " << db << " dB\n";
+                CHECK(db < -60, "clicks: " << db << " dB");
+            }
+        });
 
     test("benchmark runs on the synthetic signals (one pitch, all engines)", [&] {
         const fs::path corpus = tmp / "corpus" / "synthetic", out = tmp / "bench";

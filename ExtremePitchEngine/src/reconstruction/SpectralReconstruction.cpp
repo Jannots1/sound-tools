@@ -21,6 +21,8 @@ constexpr int BANDS = 9, FINE = 4;         // spectral shape; fine envelope poin
 constexpr int DIM = 3 * (BANDS + 2) + FINE + 2;
 constexpr double JUMP = 100.0;             // cost of leaving a piece
 constexpr double NATURAL = -6.0;           // dB per octave added to the source's own slope (measured, see README)
+constexpr double REUSE = 40.0;             // cost per frame of a moment just heard, fading out over MEMORY
+constexpr double MEMORY = 2.0;             // output seconds
 constexpr long WINDOW = 3000;              // source frames searched at a time (4 s around the same moment)
 
 double at(const std::vector<double> &x, long i) { return i >= 0 && i < long(x.size()) ? x[std::size_t(i)] : 0.0; }
@@ -116,14 +118,32 @@ Features analyse(const Channels &x, double top, double sr) {
 
 // Best source frame for every frame of x. Continuing a piece is free, any jump costs the same (less
 // on an attack), so the optimum is found exactly with one minimum per frame.
-std::vector<long> matchPath(const Features &X, const Features &D) {
+//
+// A moment heard a short while ago costs more (`memory` frames, fading out), otherwise the same crackle
+// comes back again and again like a stutter. What was played is read from the best path so far, LAG
+// frames back, where the candidate paths have normally merged. Steady tones are exempt: there a return
+// is inaudible, and a needless change of piece is not.
+std::vector<long> matchPath(const Features &X, const Features &D, const std::vector<float> &tonal, double memory) {
+    constexpr long LAG = 48, STEP = 8;
     const long nT = X.frames, nD = D.frames, W = std::min(WINDOW, nD);
     const double INF = std::numeric_limits<double>::infinity();
     std::vector<double> cost(std::size_t(nD), INF), next(std::size_t(nD), INF);
     std::vector<long> from(std::size_t(nT), 0), lowOf(std::size_t(nT), 0);
     std::vector<std::uint8_t> jumped(std::size_t(nT) * std::size_t((W + 7) / 8), 0);
+    std::vector<long> heard(std::size_t(nD), -(1L << 40));
+    auto previous = [&](long t, long q) {
+        const long k = q - lowOf[std::size_t(t)];
+        const bool j = jumped[std::size_t(t) * std::size_t((W + 7) / 8) + std::size_t(k / 8)] >> (k % 8) & 1;
+        return j ? from[std::size_t(t)] : q - 1;
+    };
     long low = 0;
     for (long t = 0; t < nT; ++t) {
+        if (t >= LAG && t % STEP == 0) {
+            long q = low;
+            for (long i = low; i < low + W; ++i) if (cost[std::size_t(i)] < cost[std::size_t(q)]) q = i;
+            for (long u = t - 1; u > t - LAG - STEP && u > 0; q = previous(u--, q))
+                if (u <= t - LAG) for (long i = std::max(0L, q - 1); i <= std::min(nD - 1, q + 1); ++i) heard[std::size_t(i)] = std::max(heard[std::size_t(i)], u);
+        }
         const long prevLow = low;
         low = std::clamp(long(double(t) / double(nT) * double(nD)) - W / 2, 0L, nD - W);
         lowOf[std::size_t(t)] = low;
@@ -141,7 +161,8 @@ std::vector<long> matchPath(const Features &X, const Features &D) {
             const double keep = t && q > prevLow && q - 1 < prevLow + W ? cost[std::size_t(q - 1)] : INF;
             const bool j = !(keep <= jump);
             if (j) bits[(q - low) / 8] = std::uint8_t(bits[(q - low) / 8] | (1u << ((q - low) % 8)));
-            next[std::size_t(q)] = (j ? jump : keep) + double(X.norm[std::size_t(t)] + D.norm[std::size_t(q)] - 2 * dot);
+            next[std::size_t(q)] = (j ? jump : keep) + double(X.norm[std::size_t(t)] + D.norm[std::size_t(q)] - 2 * dot)
+                + REUSE * (1.0 - tonal[std::size_t(q)]) * std::max(0.0, 1.0 - double(t - heard[std::size_t(q)]) / memory);
             lowest = std::min(lowest, next[std::size_t(q)]);
         }
         for (long q = low; q < low + W; ++q) next[std::size_t(q)] -= lowest;    // keep numbers small over long files
@@ -152,24 +173,54 @@ std::vector<long> matchPath(const Features &X, const Features &D) {
     std::vector<long> path(static_cast<std::size_t>(nT));
     for (long t = nT - 1; t >= 0; --t) {
         path[std::size_t(t)] = q;
-        const long k = q - lowOf[std::size_t(t)];
-        const bool j = jumped[std::size_t(t) * std::size_t((W + 7) / 8) + std::size_t(k / 8)] >> (k % 8) & 1;
-        q = j ? from[std::size_t(t)] : q - 1;
+        q = previous(t, q);
     }
     return path;
 }
 
-struct Donor { Channels octave, below; Features features; };   // prepared once, used for every octave
+// 0: noise, crackles, impacts. 1: steady partials. Per frame, from how well the fine detail of the
+// spectrum above top/4 is kept from one 85 ms block to the next.
+std::vector<float> tonality(const Channels &x, double top, double sr) {
+    constexpr int N = 4096, STEP = N / 4, W = 20;
+    const long n = long(x[0].size()), T = n / HOP + 1, M = n / STEP + 6;
+    const int k0 = int(top / 4 * N / sr), K = int(top * N / sr) - k0;
+    std::vector<std::vector<double>> detail(static_cast<std::size_t>(M), std::vector<double>(std::size_t(K), 0.0));
+    std::vector<std::complex<double>> z(N);
+    for (long m = 0; m < M; ++m) {                    // block m is centred on (m - 2) * STEP
+        std::vector<double> P(std::size_t(K), 0.0), sum(std::size_t(K) + 1, 0.0);
+        for (const auto &c : x) {
+            for (int i = 0; i < N; ++i) z[std::size_t(i)] = at(c, (m - 2) * STEP - N / 2 + i) * (0.5 - 0.5 * std::cos(2 * PI * i / N));
+            fft(z);
+            for (int k = 0; k < K; ++k) P[std::size_t(k)] += std::norm(z[std::size_t(k + k0)]);
+        }
+        for (int k = 0; k < K; ++k) { P[std::size_t(k)] = std::log(P[std::size_t(k)] + 1e-20); sum[std::size_t(k) + 1] = sum[std::size_t(k)] + P[std::size_t(k)]; }
+        for (int k = 0; k < K; ++k) {
+            const int a = std::max(0, k - W), b = std::min(K, k + W + 1);
+            detail[std::size_t(m)][std::size_t(k)] = P[std::size_t(k)] - (sum[std::size_t(b)] - sum[std::size_t(a)]) / (b - a);
+        }
+    }
+    std::vector<float> r(static_cast<std::size_t>(T));
+    for (long t = 0; t < T; ++t) {
+        const long m = std::clamp((t * HOP + STEP / 2) / STEP, 0L, M - 5);      // blocks centred 2 steps before and after t
+        double ab = 0, aa = 1e-12, bb = 1e-12;
+        const auto &a = detail[std::size_t(m)], &b = detail[std::size_t(m + 4)];
+        for (std::size_t k = 0; k < a.size(); ++k) { ab += a[k] * b[k]; aa += a[k] * a[k]; bb += b[k] * b[k]; }
+        r[std::size_t(t)] = float(std::clamp((ab / std::sqrt(aa * bb) - 0.3) / 0.5, 0.0, 1.0));
+    }
+    return r;
+}
+
+struct Donor { Channels octave, below; Features features; std::vector<float> tonal; };   // prepared once, used for every octave
 
 Donor prepareDonor(const Channels &src, double top, double sr) {
-    return {bandFilter(src, top / 2, top, sr), bandFilter(src, 0.35 * top, top / 2, sr), analyse(src, top, sr)};
+    return {bandFilter(src, top / 2, top, sr), bandFilter(src, 0.35 * top, top / 2, sr), analyse(src, top, sr), tonality(src, top, sr)};
 }
 
 // Octave top/2 .. top for x, whose content ends at top/2.
-Channels graftOctave(const Channels &x, const Donor &D, double top, double sr) {
+Channels graftOctave(const Channels &x, const Donor &D, double top, double sr, double speed) {
     const long n = long(x[0].size()), nS = long(D.octave[0].size());
     const std::size_t ch = x.size();
-    const auto path = matchPath(analyse(x, top, sr), D.features);
+    const auto path = matchPath(analyse(x, top, sr), D.features, D.tonal, MEMORY * sr / (HOP * speed));
     const Channels ref = bandFilter(x, 0.35 * top, top / 2, sr);
     Channels out(ch, std::vector<double>(std::size_t(n), 0.0)), under = out;
     constexpr long FADE = 128;
@@ -277,7 +328,7 @@ ReconstructionResult reconstructHighs(const AudioBuffer &pitched, const AudioBuf
     const double baseEnergy = energy(R.base.channels);
     const double sourceBase = energy(bandFilter(source.channels, 0, junction, sr));
     for (int j = 0; j < octaves; ++j) {
-        const Channels h = graftOctave(x, donor, top, sr);
+        const Channels h = graftOctave(x, donor, top, sr, speed);
         const Channels layer = resampleAll(h, 1.0 / speed, N);
         for (std::size_t c = 0; c < ch; ++c) for (std::size_t i = 0; i < N; ++i) R.highs.channels[c][i] += layer[c][i];
         // Distance to the balance of the source, for the brightness control.

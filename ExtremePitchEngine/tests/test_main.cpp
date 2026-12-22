@@ -267,6 +267,47 @@ int main(int argc, char **argv) {
         CHECK(bandDb(r1.highs, 3000, 12000) > bandDb(r0.highs, 3000, 12000) + 2, "no brighter at 100");
     });
 
+    test("highs: the same moment does not stutter", [&] {
+        AudioBuffer in(1, 24000, 48000);                      // half a second of noise has to last 8 s
+        unsigned long long z = 11;
+        for (double &v : in.channels[0]) { z = z * 6364136223846793005ull + 1442695040888963407ull; v = double((z >> 33) % 100001) / 250000.0 - 0.2; }
+        const auto h = bandFilter(reconstructHighs(createEngine("varispeed")->process(in, {-48}), in, -48).highs.channels, 2500, 5000, 48000)[0];
+        std::vector<double> y, sum{0.0};                      // 12 kHz is enough for this band
+        for (std::size_t i = 0; i < h.size(); i += 4) { y.push_back(h[i]); sum.push_back(sum.back() + h[i] * h[i]); }
+        // Share of 60 ms windows that come back almost identical within the next second.
+        constexpr long W = 720, REACH = 12000;
+        int windows = 0, repeats = 0;
+        for (long i = 0; i + W + REACH < long(y.size()); i += W / 2) {
+            const double e = sum[std::size_t(i + W)] - sum[std::size_t(i)];
+            ++windows;
+            for (long d = 240; d < REACH; ++d) {
+                double dot = 0;
+                for (long k = 0; k < W; ++k) dot += y[std::size_t(i + k)] * y[std::size_t(i + d + k)];
+                if (std::fabs(dot) > 0.7 * std::sqrt(e * (sum[std::size_t(i + d + W)] - sum[std::size_t(i + d)]))) { ++repeats; break; }
+            }
+        }
+        std::cout << "  " << repeats << " of " << windows << " windows repeated\n";
+        CHECK(windows > 200 && repeats < 0.09 * windows, repeats << " of " << windows << " windows repeated");
+    });
+
+    test("highs: steady partials stay steady", [&] {
+        AudioBuffer in(1, 72000, 48000);
+        for (double f : {900.0, 1430.0, 2210.0, 3170.0, 4630.0, 6890.0, 9210.0, 12470.0, 15310.0, 17730.0})
+            for (std::size_t i = 0; i < in.numFrames(); ++i)
+                in.channels[0][i] += 0.05 * std::sqrt(900 / f) * std::sin(2 * 3.14159265358979 * f * double(i) / 48000) * std::exp(-double(i) / 40000);
+        const auto r = reconstructHighs(createEngine("varispeed")->process(in, {-24}), in, -24);
+        for (double lo : {5500.0, 11500.0}) {
+            const auto y = bandFilter(r.highs.channels, lo, lo * 1.6, 48000)[0];
+            std::vector<double> level;                                   // dB every 5 ms over 20 ms
+            for (std::size_t i = 48000; i + 960 < 192000; i += 240) { double e = 0; for (std::size_t k = 0; k < 960; ++k) e += y[i + k] * y[i + k]; level.push_back(10 * std::log10(e + 1e-30)); }
+            double dev = 0; int n = 0;
+            for (std::size_t i = 20; i + 20 < level.size(); ++i, ++n) { double m = 0; for (std::size_t k = i - 20; k <= i + 20; ++k) m += level[k] / 41; dev += (level[i] - m) * (level[i] - m); }
+            dev = std::sqrt(dev / n);
+            std::cout << "  ripple above " << lo << " Hz: " << dev << " dB\n";
+            CHECK(dev < 0.5, "ripple " << dev << " dB above " << lo << " Hz");
+        }
+    });
+
     test("highs: very short sound", [&] {
         const AudioBuffer in = crackles(0.12, 1, 0);
         PitchSettings s; s.semitones = -48;

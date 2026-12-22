@@ -55,15 +55,20 @@ Checked at -24 against the same five recordings at 96 or 192 kHz, really played 
 
 | Recording | Level error | Previous tool (Eclat 0) |
 |---|---|---|
-| leaves | +1.1 dB | +6.4 dB |
-| water | +2.6 dB | +13.5 dB |
-| wet cornflakes | -3.3 dB | -7.0 dB |
-| rock | -4.0 dB | -1.4 dB |
-| dry cornflakes | -1.5 dB | +0.7 dB |
+| leaves | +1.2 dB | +6.4 dB |
+| water | +2.4 dB | +13.5 dB |
+| wet cornflakes | -3.2 dB | -7.0 dB |
+| rock | -4.2 dB | -1.4 dB |
+| dry cornflakes | -1.3 dB | +0.7 dB |
 
 The natural slope (6 dB per octave below the source's own) was set on these same recordings, so other material may fall
 further from the truth. Timing against the truth is slightly less exact than Eclat's (correlation 0.70 against 0.76).
-Known limit: on steady tones, grafted partials ripple by 0.3 to 0.7 dB.
+
+Known limits:
+- At -48, a 3 s sound has to supply up to 48 s of highs, so moments are reused. One heard less than 2 s ago is avoided
+  when there is an alternative, which short impacts do not always offer.
+- Rebuilt partials of ringing sounds ripple slightly: about 0.3 dB on a varispeed, up to 2 dB in the top octave when
+  the original duration is kept at -48. Only tested on synthetic metal.
 
 ## Build
 

@@ -171,6 +171,34 @@ int main() {
             }
         });
 
+    for (const std::string id : {"sel-transient", "sel-tonal", "sel-texture"})
+        test("engine " + id + ": a ringing sound decays smoothly at -48 st, without steps", [&] {
+            AudioBuffer in(1, 144000, 48000);                 // inharmonic partials, highs decay faster
+            for (int k = 1; k <= 8; ++k)
+                for (std::size_t i = 0; i < in.numFrames(); ++i) {
+                    const double t = double(i) / 48000;
+                    in.channels[0][i] += 0.1 * std::sin(2 * std::numbers::pi * 640 * std::pow(k, 1.4) * t + k) * std::exp(-t * (0.5 + 0.2 * k));
+                }
+            PitchSettings s; s.semitones = -48;
+            const AudioBuffer out = createEngine(id)->process(in, s);
+            auto contour = [](const std::vector<double> &x) {  // 200 ms RMS every 50 ms, in dB
+                std::vector<double> L;
+                for (std::size_t i = 9600; i + 19200 < x.size(); i += 2400) {
+                    double e = 0;
+                    for (std::size_t j = i; j < i + 9600; ++j) e += x[j] * x[j];
+                    L.push_back(10 * std::log10(e / 9600 + 1e-30));
+                }
+                return L;
+            };
+            const auto a = contour(in.channels[0]), b = contour(out.channels[0]);
+            double mean = 0, dev = 0;
+            for (std::size_t i = 0; i < a.size(); ++i) mean += (b[i] - a[i]) / double(a.size());
+            for (std::size_t i = 0; i < a.size(); ++i) dev += std::pow(b[i] - a[i] - mean, 2) / double(a.size());
+            dev = std::sqrt(dev);
+            std::cout << "  deviation from the source's decay: " << dev << " dB\n";
+            CHECK(dev < 0.35, "stepped decay: " << dev << " dB");
+        });
+
     test("benchmark runs on the synthetic signals (one pitch, all engines)", [&] {
         const fs::path corpus = tmp / "corpus" / "synthetic", out = tmp / "bench";
         fs::remove_all(tmp / "corpus"); fs::remove_all(out);

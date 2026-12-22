@@ -33,6 +33,10 @@ An optimal path through the sound follows the level contour, keeps attacks near 
 forward between similar moments or just before an attack. It never repeats anything, and all channels share the same
 cuts. `epe process` and `results.csv` report the share kept and the number of cuts.
 
+A piece decays at varispeed speed, up to 16 times slower than the original. The missing decay is measured at every cut,
+in ten frequency bands, and spread over the piece as a straight line in dB, so a ringing sound fades smoothly instead
+of stepping down.
+
 Limits: what is left out is gone; an event may be missing, and dense textures keep their detail but not every
 grain. The three strategies are separate on purpose, to be compared by ear. There is no automatic choice yet.
 

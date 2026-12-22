@@ -34,15 +34,16 @@ struct Strategy {
     int minRun, maxLag;                   // shortest piece and largest delay, in 10 ms frames
     double joinMs, tailMs;                // crossfade; fade-out of the old piece under an attack
     double maxShiftMs;                    // waveform alignment range
-    int alignBands;                       // 1 = whole signal, more = each band aligned on its own
+    bool alignPerBand;                    // align the whole signal, or each frequency band on its own
+    double maxRamp;                       // largest level step spread over a piece, dB
     double hardAbove;                     // attack strength (dB) from which the join is a hard entry
 };
 
 Strategy strategyOf(Selection m) {
     switch (m) {
-        case Selection::Transient: return {5.0, 3.0, 5.0, 0.4, 16, 80, 60, 100, 15, 1, 5};
-        case Selection::Tonal:     return {8.0, 5.0, 3.0, 0.8, 35, 150, 250, 250, 25, 10, 12};
-        default:                   return {5.0, 6.0, 0.4, 1.0, 25, 150, 160, 160, 15, 1, 8};
+        case Selection::Transient: return {5.0, 3.0, 5.0, 0.4, 16, 80, 60, 100, 15, false, 15, 5};
+        case Selection::Tonal:     return {8.0, 5.0, 3.0, 0.8, 35, 150, 250, 250, 45, true, 24, 12};
+        default:                   return {5.0, 6.0, 0.4, 1.0, 25, 150, 160, 160, 15, false, 15, 8};
     }
 }
 
@@ -123,17 +124,36 @@ Features analyse(const AudioBuffer &v, double topHz) {
     }
     // An attack must stand out from its surroundings: subtract the usual activity around it (+-0.5 s),
     // so that a rough texture or the beating of a low tone is not read as a series of attacks.
+    // Regular pulses (a low tone heard cycle by cycle after the pitch-down) are not attacks either:
+    // `pulse` goes to 1 where the rises repeat periodically, 30 to 300 ms apart.
+    std::vector<double> pulse(F.onset.size(), 0.0);
+    for (int f = 0; f < F.frames; ++f) {
+        const int a = std::max(0, f - 50), b = std::min(F.frames, f + 51);
+        if (b - a < 64) continue;
+        double mean = 0, e = 1e-9, best = 0;
+        for (int i = a; i < b; ++i) mean += F.onset[std::size_t(i)] / (b - a);
+        for (int i = a; i < b; ++i) e += std::pow(F.onset[std::size_t(i)] - mean, 2) / (b - a);
+        for (int lag = 3; lag <= 30; ++lag) {
+            double c = 0;
+            for (int i = a; i + lag < b; ++i) c += (F.onset[std::size_t(i)] - mean) * (F.onset[std::size_t(i + lag)] - mean);
+            best = std::max(best, c / (b - a - lag) / e);
+        }
+        pulse[std::size_t(f)] = std::clamp((best - 0.5) / 0.25, 0.0, 1.0);
+    }
     std::vector<double> sum(F.onset.size() + 1, 0.0);
     for (std::size_t f = 0; f < F.onset.size(); ++f) sum[f + 1] = sum[f] + F.onset[f];
     for (int f = 0; f < F.frames; ++f) {
         const int a = std::max(0, f - 50), b = std::min(F.frames, f + 51);
         const double usual = (sum[std::size_t(b)] - sum[std::size_t(a)]) / (b - a);
-        F.onset[std::size_t(f)] = std::max(0.0, F.onset[std::size_t(f)] - 2.0 * usual);
+        F.onset[std::size_t(f)] = std::max(0.0, F.onset[std::size_t(f)] - 2.0 * usual) * (1.0 - pulse[std::size_t(f)]);
     }
     return F;
 }
 
-struct Segment { long outStart; long src; bool attack; };
+struct Segment {
+    long outStart; long src; bool attack;
+    long lastAttack = 0;          // latest attack inside the piece, samples from its start
+};
 
 std::vector<Segment> planPath(const Features &F, long outFrames, double speed /* varispeed frames per output frame */,
                               const Strategy &P0) {
@@ -225,35 +245,38 @@ std::vector<Segment> planPath(const Features &F, long outFrames, double speed /*
     std::vector<int> path(std::size_t(n) + 1, 0);
     for (; n > 0; --n) { path[std::size_t(n)] = base[std::size_t(n)] - s; s = back[std::size_t(n)][std::size_t(s)]; }
     std::vector<Segment> seg{{0, 0, false}};
-    for (std::size_t k = 1; k < path.size(); ++k)
+    for (std::size_t k = 1; k < path.size(); ++k) {
         if (path[k] != path[k - 1] + 1) {
             const int j = path[k];
             const double o = std::max(j + 1 < F.frames ? F.onset[std::size_t(j) + 1] : 0.0, j + 2 < F.frames ? F.onset[std::size_t(j) + 2] : 0.0);
             seg.push_back({long(k) * HOP, long(j) * HOP, o > P0.hardAbove});
         }
+        if (F.onset[std::size_t(path[k])] > 5.0) seg.back().lastAttack = long(k) * HOP - seg.back().outStart;
+    }
     return seg;
 }
 
-// Plays the segments from x (one entry per channel) and adds the result to out. The cuts are
-// shared by all channels. Every piece has its own fade-in and fade-out, so pieces shorter than a
-// join stay free of discontinuities; the level of each join is corrected by its correlation.
-void renderSegments(const std::vector<std::vector<double>> &x, const std::vector<Segment> &seg, long outN,
-                    double sr, const Strategy &S, double maxShiftMs, std::vector<std::vector<double>> &out) {
-    const long vN = long(x[0].size()), join = long(S.joinMs * sr / 1000), tail = long(S.tailMs * sr / 1000), hard = long(0.005 * sr);
+using Channels = std::vector<std::vector<double>>;
+
+// Exact start of every piece after waveform alignment, and the level correction of the joins.
+struct Joins { std::vector<long> src; std::vector<double> norm; };
+
+Joins alignJoins(const Channels &x, const std::vector<Segment> &seg, long outN, double sr, const Strategy &S, double maxShiftMs,
+                 const std::vector<long> &start = {}) {
+    const long vN = long(x[0].size()), join = long(S.joinMs * sr / 1000);
     const std::size_t ch = x.size(), m = seg.size();
     auto at = [&](std::size_t c, long p) { return p >= 0 && p < vN ? x[c][std::size_t(p)] : 0.0; };
-    std::vector<long> src(m, 0);
-    std::vector<double> norm(std::size_t(outN), 1.0);
+    Joins J{std::vector<long>(m, 0), std::vector<double>(std::size_t(outN), 1.0)};
     const long range = long(maxShiftMs * sr / 1000), coarse = std::max(1L, range / 60);
     for (std::size_t k = 1; k < m; ++k) {
-        src[k] = seg[k].src;
+        J.src[k] = start.empty() ? seg[k].src : start[k];
         if (seg[k].attack) continue;
-        const long prev = src[k - 1] + seg[k].outStart - seg[k - 1].outStart;
+        const long prev = J.src[k - 1] + seg[k].outStart - seg[k - 1].outStart;
         auto corr = [&](long d) {        // summed over channels, so opposite phases do not cancel
             double a = 0, e0 = 1e-30, e1 = 1e-30;
             for (std::size_t c = 0; c < ch; ++c)
                 for (long i = 0; i < join; i += 6) {
-                    const double p = at(c, prev + i), q = at(c, src[k] + d + i);
+                    const double p = at(c, prev + i), q = at(c, J.src[k] + d + i);
                     a += p * q; e0 += p * p; e1 += q * q;
                 }
             return a / std::sqrt(e0 * e1);
@@ -262,22 +285,60 @@ void renderSegments(const std::vector<std::vector<double>> &x, const std::vector
         for (long d = -range; d <= range; d += coarse) if (const double r = corr(d); r > bestR) { bestR = r; bestD = d; }
         for (long step = coarse / 2; step >= 1; step /= 2)
             for (long d : {bestD - step, bestD + step}) if (const double r = corr(d); r > bestR) { bestR = r; bestD = d; }
-        src[k] += bestD;
+        J.src[k] += bestD;
         const double rho = std::max(0.0, bestR);
         for (long i = 0; i < join && seg[k].outStart + i < outN; ++i) {
             const double t = 0.5 * PI * (double(i) + 0.5) / double(join);
-            norm[std::size_t(seg[k].outStart + i)] /= std::sqrt(1.0 + rho * std::sin(2 * t));
+            J.norm[std::size_t(seg[k].outStart + i)] /= std::sqrt(1.0 + rho * std::sin(2 * t));
         }
     }
+    return J;
+}
+
+// Plays the pieces of one frequency band and adds them to out. Cuts are shared by all channels.
+// Every piece has its own fade-in and fade-out, so pieces shorter than a join stay continuous.
+//
+// A piece decays at varispeed speed (up to 16x slower than the original), so a long decay cut into
+// pieces would step down at every join. The step is measured in each band and spread over the
+// piece as a straight line in dB, which is the shape of a natural decay. It starts after the last
+// attack of the piece, so attacks keep their level.
+void renderBand(const Channels &x, const std::vector<Segment> &seg, const Joins &J, long outN, double sr,
+                const Strategy &S, Channels &out) {
+    const long vN = long(x[0].size()), join = long(S.joinMs * sr / 1000), tail = long(S.tailMs * sr / 1000), hard = long(0.005 * sr);
+    const std::size_t ch = x.size(), m = seg.size();
+    auto at = [&](std::size_t c, long p) { return p >= 0 && p < vN ? x[c][std::size_t(p)] : 0.0; };
+    std::vector<double> cum(std::size_t(vN) + 1, 0.0);
+    for (long i = 0; i < vN; ++i) {
+        double e = 0;
+        for (std::size_t c = 0; c < ch; ++c) e += x[c][std::size_t(i)] * x[c][std::size_t(i)];
+        cum[std::size_t(i) + 1] = cum[std::size_t(i)] + e;
+    }
+    const double floor = 1e-9 * cum.back() / double(vN) + 1e-24;
+    auto level = [&](long a, long b) {
+        a = std::clamp(a, 0L, vN - 1); b = std::clamp(b, a + 1, vN);
+        return 10 * std::log10((cum[std::size_t(b)] - cum[std::size_t(a)]) / double(b - a) + floor);
+    };
+    const long W = long(0.2 * sr);
     for (std::size_t k = 0; k < m; ++k) {
         const long a = seg[k].outStart, b = k + 1 < m ? seg[k + 1].outStart : outN;
         const long fi = k ? (seg[k].attack ? hard : join) : 0;
         const long fo = k + 1 < m ? (seg[k + 1].attack ? tail : join) : 0;
+        const long end = J.src[k] + b - a;
+        double slope = 0;                                    // dB over the ramp
+        if (k + 1 == m) slope = std::clamp(level(vN - W, vN) - level(end - W, end), -40.0, 0.0);   // end like the source
+        else if (const long next = J.src[k + 1]; seg[k + 1].attack)
+            slope = std::clamp(level(next - W, next) - level(end - W, end), -S.maxRamp, 0.0);
+        else slope = std::clamp(level(next - W / 2, next + W / 2) - level(end - W / 2, end + W / 2), -S.maxRamp, 6.0);
+        const long from = std::min(b - a, seg[k].lastAttack ? seg[k].lastAttack + long(0.03 * sr) : 0L), span = b - a - from;
+        slope = std::clamp(slope, -0.2 * 1000.0 * double(span) / sr, 0.2 * 1000.0 * double(span) / sr);
+        const double perSample = span > 0 ? slope / 20.0 * std::log(10.0) / double(span) : 0.0;
         for (long t = a; t < std::min(outN, b + fo); ++t) {
-            double g = norm[std::size_t(t)];
+            double g = J.norm[std::size_t(t)];
             if (t - a < fi) g *= std::sin(0.5 * PI * (double(t - a) + 0.5) / double(fi));
             if (t >= b) g *= std::cos(0.5 * PI * (double(t - b) + 0.5) / double(fo));
-            for (std::size_t c = 0; c < ch; ++c) out[c][std::size_t(t)] += g * at(c, src[k] + t - a);
+            const long i = std::min(t - a, b - a) - from;
+            if (i > 0) g *= std::exp(perSample * double(i));
+            for (std::size_t c = 0; c < ch; ++c) out[c][std::size_t(t)] += g * at(c, J.src[k] + t - a);
         }
     }
 }
@@ -359,9 +420,13 @@ public:
         const Features F = analyse(v, top);
         const auto seg = planPath(F, outN / HOP + 1, K / s.durationFactor, S);
         AudioBuffer out(v.numChannels(), std::size_t(outN), in.sampleRate);
-        if (S.alignBands <= 1) renderSegments(v.channels, seg, outN, in.sampleRate, S, S.maxShiftMs, out.channels);
-        else forEachBand(v, S.alignBands, 50.0, top * 0.7, [&](const std::vector<std::vector<double>> &band, double lowHz) {
-            renderSegments(band, seg, outN, in.sampleRate, S, std::min(S.maxShiftMs, 1000.0 / lowHz), out.channels);
+        // Whole signal first (keeps the pulses of low tones together across bands), then, for tonal
+        // sounds, each band within half a period of its lowest frequency.
+        const Joins shared = alignJoins(v.channels, seg, outN, in.sampleRate, S, S.maxShiftMs);
+        forEachBand(v, 10, 50.0, top * 0.7, [&](const Channels &band, double lowHz) {
+            const Joins own = S.alignPerBand
+                ? alignJoins(band, seg, outN, in.sampleRate, S, std::min(10.0, 500.0 / lowHz), shared.src) : Joins{};
+            renderBand(band, seg, S.alignPerBand ? own : shared, outN, in.sampleRate, S, out.channels);
         });
         const long tail = std::min<long>(outN, 480);          // short safety fade at the very end
         for (auto &c : out.channels) for (long i = 0; i < tail; ++i) c[std::size_t(outN - 1 - i)] *= double(i) / double(tail);
